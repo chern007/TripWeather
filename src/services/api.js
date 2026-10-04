@@ -4,100 +4,142 @@ const OSRM_BASE_URL = 'https://router.project-osrm.org';
 const OPEN_METEO_GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const OPEN_METEO_WEATHER_URL = 'https://api.open-meteo.com/v1/forecast';
 
+const NOMINATIM_BASE_URL = 'https://nominatim.openstreetmap.org';
+
 /**
- * Geocode a location name to coordinates using Open-Meteo Geocoding API
- * @param {string} query - City name or location
- * @returns {Promise<{lat: number, lon: number, name: string, country: string} | null>}
+ * Geocode a location name or full street address to coordinates using Nominatim (OpenStreetMap)
+ * with automatic fallback to Open-Meteo Geocoding.
+ * Supports street addresses (e.g. "Calle Madres de la Plaza de Mayo número 10, Rivas-Vaciamadrid")
+ * @param {string} query - Full address, street, city or location name
+ * @returns {Promise<{lat: number, lon: number, name: string, country: string, admin1: string} | null>}
  */
 export async function geocodeLocation(query) {
+  if (!query || !query.trim()) return null;
+
+  const rawQuery = query.trim();
+
+  // Normalize Spanish address expressions like "número 10", "nº 10", "num 10" into "10"
+  const cleanedQuery = rawQuery
+    .replace(/(?:^|\s)(?:número|numero|núm\.?|num\.?|nº|n°)\s*(\d+)/gi, ' $1')
+    .trim();
+
+  // 1. Try Nominatim (OpenStreetMap) for precise street-level & city geocoding
   try {
-    let searchQuery = query.trim();
-    let locationFilter = null;
+    const nominatimUrl = `${NOMINATIM_BASE_URL}/search?format=json&q=${encodeURIComponent(cleanedQuery)}&addressdetails=1&limit=5&accept-language=es`;
+    const response = await fetch(nominatimUrl, {
+      headers: {
+        'User-Agent': 'TripWeatherApp/1.0 (https://github.com/chern007/TripWeather)'
+      }
+    });
 
-    // Parse different address formats
-    // Common formats:
-    // 1. "Ciudad" - simple city name
-    // 2. "Localidad, Provincia" - locality with province
-    // 3. "Calle X, 123, Ciudad" - street address with city
-    // 4. "Calle X 123, Ciudad" - street address variant
-    // 5. "Localidad, Provincia, País" - full location
+    if (response.ok) {
+      const results = await response.json();
+      if (results && results.length > 0) {
+        const r = results[0];
+        const addr = r.address || {};
+        const street = addr.road || addr.pedestrian || addr.street || addr.footway || addr.cycleway || addr.path || '';
+        const houseNumber = addr.house_number || '';
+        const city = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || addr.suburb || '';
+        const state = addr.state || addr.province || addr.region || '';
+        const country = addr.country || '';
 
-    if (searchQuery.includes(',')) {
-      const parts = searchQuery.split(',').map(p => p.trim()).filter(p => p.length > 0);
-
-      if (parts.length >= 3) {
-        // Format: "Calle, Numero, Ciudad" or "Localidad, Provincia, País"
-        // Try the last part as the main city, use second-to-last as filter
-        searchQuery = parts[parts.length - 1];
-        locationFilter = parts[parts.length - 2]?.toLowerCase();
-
-        // If last part looks like a country (España, Spain, etc.), use previous as city
-        const countries = ['españa', 'spain', 'portugal', 'france', 'francia', 'andorra'];
-        if (countries.includes(searchQuery.toLowerCase())) {
-          searchQuery = parts[parts.length - 2];
-          locationFilter = parts.length > 2 ? parts[parts.length - 3]?.toLowerCase() : null;
-        }
-      } else if (parts.length === 2) {
-        // Format: "Localidad, Provincia" or "Calle, Ciudad"
-        // Check if first part looks like a street (contains numbers or street keywords)
-        const streetKeywords = ['calle', 'avenida', 'avda', 'av.', 'plaza', 'paseo', 'camino', 'carretera', 'c/', 'pº', 'plz'];
-        const firstPartLower = parts[0].toLowerCase();
-        const isStreet = streetKeywords.some(kw => firstPartLower.includes(kw)) || /\d/.test(parts[0]);
-
-        if (isStreet) {
-          // First part is a street, second is city
-          searchQuery = parts[1];
-          locationFilter = null;
+        let name = '';
+        if (street) {
+          name = `${houseNumber ? houseNumber + ', ' : ''}${street}${city ? ', ' + city : ''}`;
+        } else if (city) {
+          name = `${city}${state && state !== city ? ', ' + state : ''}`;
+        } else if (r.name) {
+          name = `${r.name}${city ? ', ' + city : ''}`;
         } else {
-          // Standard "Localidad, Provincia" format
-          searchQuery = parts[0];
-          locationFilter = parts[1]?.toLowerCase();
+          name = r.display_name.split(',').slice(0, 2).join(',').trim();
         }
+
+        return {
+          lat: parseFloat(r.lat),
+          lon: parseFloat(r.lon),
+          name: name || rawQuery,
+          displayName: r.display_name,
+          country,
+          admin1: state
+        };
       }
     }
+  } catch (err) {
+    console.warn('Nominatim geocoding failed, trying Open-Meteo fallback:', err);
+  }
 
-    // Remove common street prefixes/numbers if still present for cleaner city search
-    searchQuery = searchQuery
-      .replace(/^\d+\s*/, '') // Remove leading numbers
-      .replace(/\s+\d+$/, '') // Remove trailing numbers
-      .trim();
+  // 2. Fallback to Open-Meteo Geocoding API for general city/locality names
+  try {
+    let fallbackQuery = rawQuery;
+    if (fallbackQuery.includes(',')) {
+      const parts = fallbackQuery.split(',').map(p => p.trim()).filter(Boolean);
+      // Try last part as city if multiple parts exist
+      fallbackQuery = parts[parts.length - 1] || rawQuery;
+    }
 
-    const response = await fetch(
-      `${OPEN_METEO_GEOCODING_URL}?name=${encodeURIComponent(searchQuery)}&count=15&language=es&format=json`
+    const openMeteoResponse = await fetch(
+      `${OPEN_METEO_GEOCODING_URL}?name=${encodeURIComponent(fallbackQuery)}&count=5&language=es&format=json`
     );
-    const data = await response.json();
-
-    if (data.results && data.results.length > 0) {
-      let result = data.results[0];
-
-      // If we have a location filter, try to find a match
-      if (locationFilter) {
-        const filteredResult = data.results.find(r => {
-          const nameMatch = r.name?.toLowerCase().includes(locationFilter);
-          const admin1Match = r.admin1?.toLowerCase().includes(locationFilter);
-          const admin2Match = r.admin2?.toLowerCase().includes(locationFilter);
-          const admin3Match = r.admin3?.toLowerCase().includes(locationFilter);
-          const countryMatch = r.country?.toLowerCase().includes(locationFilter);
-          return nameMatch || admin1Match || admin2Match || admin3Match || countryMatch;
-        });
-        if (filteredResult) {
-          result = filteredResult;
-        }
+    if (openMeteoResponse.ok) {
+      const data = await openMeteoResponse.json();
+      if (data.results && data.results.length > 0) {
+        const result = data.results[0];
+        return {
+          lat: result.latitude,
+          lon: result.longitude,
+          name: result.name,
+          country: result.country || '',
+          admin1: result.admin1 || ''
+        };
       }
+    }
+  } catch (fallbackErr) {
+    console.error('Open-Meteo fallback geocoding error:', fallbackErr);
+  }
 
+  return null;
+}
+
+/**
+ * Reverse geocode coordinates to a human-friendly name using Nominatim
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {Promise<{name: string, country: string, admin1: string} | null>}
+ */
+export async function reverseGeocodeLocation(lat, lon) {
+  try {
+    const url = `${NOMINATIM_BASE_URL}/reverse?format=json&lat=${lat}&lon=${lon}&zoom=16&addressdetails=1&accept-language=es`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'TripWeatherApp/1.0 (https://github.com/chern007/TripWeather)'
+      }
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const addr = data.address || {};
+      const street = addr.road || addr.pedestrian || addr.street || '';
+      const city = addr.city || addr.town || addr.village || addr.municipality || '';
+      const state = addr.state || addr.province || '';
+      let name = '';
+      if (street) {
+        name = `${street}${city ? ', ' + city : ''}`;
+      } else if (city) {
+        name = `${city}${state && state !== city ? ', ' + state : ''}`;
+      } else if (data.name) {
+        name = data.name;
+      } else {
+        name = data.display_name?.split(',').slice(0, 2).join(',').trim() || `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+      }
       return {
-        lat: result.latitude,
-        lon: result.longitude,
-        name: result.name,
-        country: result.country,
-        admin1: result.admin1 || ''
+        name,
+        country: addr.country || '',
+        admin1: state
       };
     }
-    return null;
-  } catch (error) {
-    console.error('Geocoding error:', error);
-    return null;
+  } catch (err) {
+    console.warn('Reverse geocode error:', err);
   }
+  return null;
 }
 
 
@@ -330,7 +372,6 @@ export function filterSignificantWeatherPoints(weatherPoints, maxPoints = 8) {
   if (weatherPoints.length <= 3) return weatherPoints;
 
   const significant = [];
-  let lastSignificantIndex = -1;
 
   // Helper to check if precipitation is significant
   const hasPrecipitation = (point) => {
@@ -390,7 +431,6 @@ export function filterSignificantWeatherPoints(weatherPoints, maxPoints = 8) {
 
     if (isSignificant) {
       significant.push({ ...point, significantReason: reason });
-      lastSignificantIndex = i;
     }
   }
 
@@ -447,7 +487,7 @@ export function createRouteSegments(geometry, weatherPoints, totalDuration, star
 
   // Helper to determine color based on strict weather rules
   const getColorForWeather = (weather) => {
-    if (!weather) return '#94a3b8'; // Grey for unknown
+    if (!weather) return '#22c55e'; // Default clear/green if weather data is pending or unavailable
 
     // 1. Check for dangerous conditions first (Snow, Freezing Rain, Storms) regardless of precipitation amount
     const dangerousCodes = [

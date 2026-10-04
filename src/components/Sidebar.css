@@ -36,6 +36,82 @@
   color: var(--color-text-gray);
 }
 
+/* Route Toolbar */
+.route-toolbar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));
+  gap: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.1);
+  margin-bottom: 8px;
+}
+
+.toolbar-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  background: rgba(30, 41, 59, 0.6);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  padding: 8px 4px;
+  color: #cbd5e1;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.toolbar-btn span.material-symbols-outlined {
+  font-size: 20px;
+  color: var(--color-primary);
+}
+
+.toolbar-btn:hover:not(:disabled) {
+  background: rgba(43, 124, 238, 0.15);
+  border-color: rgba(43, 124, 238, 0.4);
+  color: white;
+  transform: translateY(-1px);
+}
+
+.toolbar-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.toolbar-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  background: var(--color-primary);
+  color: white;
+  font-size: 0.65rem;
+  font-weight: 700;
+  min-width: 16px;
+  height: 16px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
+}
+
+.clear-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.clear-btn span.material-symbols-outlined {
+  color: #f87171;
+}
+
 .input-group {
   display: flex;
   flex-direction: column;
@@ -174,6 +250,35 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.stop-item.loading {
+  opacity: 0.8;
+  border-color: rgba(43, 124, 238, 0.4);
+  animation: pulse-stop 1.2s infinite ease-in-out;
+}
+
+@keyframes pulse-stop {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.45; }
+}
+
+.stop-loading-text {
+  font-style: italic;
+  color: #93c5fd;
+  font-size: 0.8rem;
+}
+
+.stop-item.has-error {
+  border-color: rgba(239, 68, 68, 0.4);
+  background-color: rgba(239, 68, 68, 0.08);
+}
+
+.stop-error-tag {
+  display: block;
+  font-size: 0.72rem;
+  color: #f87171;
+  margin-top: 2px;
 }
 
 .stop-actions {

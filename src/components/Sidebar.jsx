@@ -1,11 +1,10 @@
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import './Sidebar.css';
 
 export default function Sidebar({
     stops,
     onAddStop,
     onRemoveStop,
-    onUpdateStop,
     onMoveStop,
     startTime,
     onStartTimeChange,
@@ -13,10 +12,16 @@ export default function Sidebar({
     isLoading,
     timeMultiplier = 1.0,
     onTimeMultiplierChange,
-    lastUpdated
+    lastUpdated,
+    onExportGpx,
+    onImportGpx,
+    onOpenSavedRoutes,
+    onClearRoute,
+    savedRoutesCount = 0
 }) {
     const [newStop, setNewStop] = useState('');
     const [error, setError] = useState('');
+    const fileInputRef = useRef(null);
 
     const handleAddStop = () => {
         if (newStop.trim()) {
@@ -24,13 +29,28 @@ export default function Sidebar({
             setNewStop('');
             setError('');
         } else {
-            setError('Introduce un nombre de ciudad o coordenadas');
+            setError('Introduce una dirección, ciudad o coordenadas');
         }
     };
 
     const handleKeyPress = (e) => {
         if (e.key === 'Enter') {
             handleAddStop();
+        }
+    };
+
+    const handleFileChange = (e) => {
+        const file = e.target.files?.[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const text = event.target?.result;
+                if (text && onImportGpx) {
+                    onImportGpx(text);
+                }
+            };
+            reader.readAsText(file);
+            e.target.value = ''; // Reset input
         }
     };
 
@@ -53,12 +73,70 @@ export default function Sidebar({
         onStartTimeChange(newDate);
     };
 
+    const hasStops = stops && stops.length > 0;
+    const hasCalculatedRoute = stops && stops.filter(s => s.resolved).length >= 2;
+
     return (
         <aside className="sidebar custom-scrollbar">
+            {/* Hidden file input for GPX load */}
+            <input
+                type="file"
+                ref={fileInputRef}
+                accept=".gpx,application/gpx+xml,text/xml"
+                style={{ display: 'none' }}
+                onChange={handleFileChange}
+            />
+
             <div className="sidebar-content">
                 <div className="section-header">
                     <h1>Planificador de Ruta</h1>
                     <p>Ajusta tu viaje</p>
+                </div>
+
+                {/* Route Actions Bar: Mis Rutas, Cargar GPX, Exportar GPX, Limpiar */}
+                <div className="route-toolbar">
+                    <button
+                        className="toolbar-btn"
+                        onClick={onOpenSavedRoutes}
+                        title="Ver rutas guardadas"
+                    >
+                        <span className="material-symbols-outlined">bookmark</span>
+                        <span>Rutas</span>
+                        {savedRoutesCount > 0 && (
+                            <span className="toolbar-badge">{savedRoutesCount}</span>
+                        )}
+                    </button>
+
+                    <button
+                        className="toolbar-btn"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={isLoading}
+                        title="Importar archivo GPX"
+                    >
+                        <span className="material-symbols-outlined">upload_file</span>
+                        <span>Cargar GPX</span>
+                    </button>
+
+                    <button
+                        className="toolbar-btn"
+                        onClick={onExportGpx}
+                        disabled={!hasCalculatedRoute || isLoading}
+                        title="Exportar ruta a archivo GPX"
+                    >
+                        <span className="material-symbols-outlined">download</span>
+                        <span>Exportar</span>
+                    </button>
+
+                    {hasStops && (
+                        <button
+                            className="toolbar-btn clear-btn"
+                            onClick={onClearRoute}
+                            title="Limpiar todas las paradas"
+                        >
+                            <span className="material-symbols-outlined">delete_sweep</span>
+                            <span>Limpiar</span>
+                        </button>
+                    )}
                 </div>
 
                 <div className="input-group">
@@ -91,17 +169,24 @@ export default function Sidebar({
                             if (index > 0 && index === stops.length - 1) dotClass = 'end';
 
                             return (
-                                <li key={stop.id} className="stop-item">
+                                <li key={stop.id} className={`stop-item ${stop.loading ? 'loading' : ''} ${stop.error ? 'has-error' : ''}`}>
                                     <div className="stop-content">
                                         <div className={`stop-dot ${dotClass}`}></div>
                                         <div className="stop-info">
-                                            <p>{stop.name || stop.input}</p>
+                                            <p title={stop.name || stop.input}>
+                                                {stop.loading ? (
+                                                    <span className="stop-loading-text">Buscando dirección...</span>
+                                                ) : (
+                                                    stop.name || stop.input
+                                                )}
+                                            </p>
+                                            {stop.error && <span className="stop-error-tag">{stop.error}</span>}
                                         </div>
                                     </div>
                                     <div className="stop-actions">
                                         <button
                                             onClick={() => onMoveStop(index, 'up')}
-                                            disabled={index === 0 || isLoading}
+                                            disabled={index === 0}
                                             className="icon-action-btn"
                                             title="Mover arriba"
                                         >
@@ -109,7 +194,7 @@ export default function Sidebar({
                                         </button>
                                         <button
                                             onClick={() => onMoveStop(index, 'down')}
-                                            disabled={index === stops.length - 1 || isLoading}
+                                            disabled={index === stops.length - 1}
                                             className="icon-action-btn"
                                             title="Mover abajo"
                                         >
@@ -118,7 +203,6 @@ export default function Sidebar({
                                         <button
                                             onClick={() => onRemoveStop(stop.id)}
                                             className="icon-action-btn"
-                                            disabled={isLoading}
                                             title="Eliminar"
                                         >
                                             <span className="material-symbols-outlined">close</span>
@@ -139,7 +223,6 @@ export default function Sidebar({
                             value={formatDateTime(startTime)}
                             onChange={handleTimeChange}
                             className="text-input"
-                            disabled={isLoading}
                         />
                     </div>
                 </div>
@@ -161,7 +244,6 @@ export default function Sidebar({
                                 onTimeMultiplierChange(1 / (speedPercent / 100));
                             }}
                             className="range-slider"
-                            disabled={isLoading}
                         />
                         <div className="slider-labels">
                             <span>Lento (50%)</span>
@@ -176,7 +258,6 @@ export default function Sidebar({
                         onClick={() => onCalculateRoute()}
                         disabled={stops.length < 2 || isLoading}
                         className="primary-btn"
-                        style={{ marginTop: '16px' }}
                     >
                         {isLoading ? (
                             <>
@@ -190,6 +271,18 @@ export default function Sidebar({
                             </>
                         )}
                     </button>
+
+                    {hasCalculatedRoute && (
+                        <button
+                            onClick={onOpenSavedRoutes}
+                            className="secondary-btn"
+                            disabled={isLoading}
+                        >
+                            <span className="material-symbols-outlined">bookmark_add</span>
+                            Guardar Ruta
+                        </button>
+                    )}
+
                     {lastUpdated && (
                         <p className="refresh-info">
                             Actualizado: {lastUpdated.toLocaleDateString()} {lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
