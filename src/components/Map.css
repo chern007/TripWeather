@@ -399,8 +399,218 @@
     color: white;
     font-weight: 700;
     font-size: 0.85rem;
-    box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.25);
     border: 2px solid white;
+    cursor: grab;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.stop-marker-content:hover {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 6px rgba(56, 189, 248, 0.35);
+}
+
+.stop-marker-content:active {
+    cursor: grabbing;
+    transform: scale(1.16);
+}
+
+/* Via-Point (route shaping) Marker */
+.via-point-marker {
+    background: transparent;
+    border: none;
+}
+
+.via-point-content {
+    width: 18px;
+    height: 18px;
+    margin: 2px;
+    border-radius: 50%;
+    background: #ffffff;
+    border: 4px solid #2b7cee;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.55), 0 0 0 2px rgba(255, 255, 255, 0.85);
+    cursor: grab;
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.via-point-content:hover {
+    transform: scale(1.25);
+    border-color: #38bdf8;
+    box-shadow: 0 3px 12px rgba(43, 124, 238, 0.65), 0 0 0 3px rgba(255, 255, 255, 0.95);
+}
+
+.via-point-content:active {
+    cursor: grabbing;
+    transform: scale(1.3);
+}
+
+/* Interactive Route Hover Handle */
+.route-hit-line {
+    cursor: pointer !important;
+}
+
+.route-hover-marker {
+    background: transparent;
+    border: none;
+}
+
+.route-hover-handle {
+    width: 22px;
+    height: 22px;
+    margin: 1px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.95);
+    border: 3px solid #2b7cee;
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.55), 0 0 0 4px rgba(56, 189, 248, 0.3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: grab;
+    transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+.route-hover-handle:hover {
+    transform: scale(1.18);
+    background: #ffffff;
+}
+
+.route-hover-handle:active {
+    cursor: grabbing;
+    transform: scale(1.22);
+}
+
+.route-hover-plus {
+    color: #1d4ed8;
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1;
+    user-select: none;
+}
+
+/* Route Shaper Tooltip */
+.route-shaper-tooltip {
+    background-color: rgba(15, 23, 42, 0.94) !important;
+    color: #e2e8f0 !important;
+    border: 1px solid #334155 !important;
+    border-radius: 8px !important;
+    padding: 5px 10px !important;
+    font-size: 0.72rem !important;
+    font-weight: 500 !important;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45) !important;
+    white-space: nowrap;
+}
+
+.route-shaper-tooltip::before {
+    border-top-color: rgba(15, 23, 42, 0.94) !important;
+}
+
+/* Enhanced Stop Popup */
+.popup-stop-badge {
+    display: inline-block;
+    font-size: 0.65rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-bottom: 6px;
+}
+
+.popup-stop-badge.start {
+    background: rgba(34, 197, 94, 0.2);
+    color: #4ade80;
+}
+
+.popup-stop-badge.end {
+    background: rgba(239, 68, 68, 0.2);
+    color: #f87171;
+}
+
+.popup-stop-badge.middle {
+    background: rgba(88, 166, 255, 0.2);
+    color: #93c5fd;
+}
+
+.popup-stop-badge.via {
+    background: rgba(56, 189, 248, 0.2);
+    color: #38bdf8;
+}
+
+.popup-region {
+    color: #cbd5e1;
+    font-size: 0.78rem;
+    margin: 0 0 8px;
+}
+
+.popup-drag-hint {
+    font-size: 0.72rem;
+    color: #94a3b8;
+    margin: 8px 0 10px;
+    line-height: 1.35;
+}
+
+.popup-delete-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    background: rgba(239, 68, 68, 0.14);
+    color: #fca5a5;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.popup-delete-btn:hover {
+    background: rgba(239, 68, 68, 0.28);
+    border-color: rgba(239, 68, 68, 0.6);
+    color: #ffffff;
+}
+
+.popup-delete-btn .material-symbols-outlined {
+    font-size: 16px;
+}
+
+/* Map Recalculating Badge */
+.map-recalculating-badge {
+    position: absolute;
+    top: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background-color: rgba(15, 23, 42, 0.92);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #e2e8f0;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    pointer-events: none;
+}
+
+.map-spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(56, 189, 248, 0.3);
+    border-top-color: #38bdf8;
+    border-radius: 50%;
+    animation: map-spin 0.7s linear infinite;
+}
+
+@keyframes map-spin {
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 @media (max-width: 768px) {

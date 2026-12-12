@@ -37,6 +37,7 @@ export function saveActiveSession(session) {
         lat: s.lat,
         lon: s.lon,
         resolved: s.resolved,
+        isViaPoint: Boolean(s.isViaPoint),
         country: s.country,
         admin1: s.admin1
       })),
@@ -96,6 +97,7 @@ export function saveRoute(route) {
         lat: s.lat,
         lon: s.lon,
         resolved: s.resolved,
+        isViaPoint: Boolean(s.isViaPoint),
         country: s.country,
         admin1: s.admin1
       })),

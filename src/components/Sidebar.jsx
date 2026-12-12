@@ -164,22 +164,34 @@ export default function Sidebar({
 
                     <ul className="stops-list">
                         {stops.map((stop, index) => {
+                            const isStart = index === 0;
+                            const isEnd = index > 0 && index === stops.length - 1;
+                            const isVia = Boolean(stop.isViaPoint) && !isStart && !isEnd;
+
                             let dotClass = 'middle';
-                            if (index === 0) dotClass = 'start';
-                            if (index > 0 && index === stops.length - 1) dotClass = 'end';
+                            if (isStart) dotClass = 'start';
+                            else if (isEnd) dotClass = 'end';
+                            else if (isVia) dotClass = 'via';
 
                             return (
-                                <li key={stop.id} className={`stop-item ${stop.loading ? 'loading' : ''} ${stop.error ? 'has-error' : ''}`}>
+                                <li key={stop.id} className={`stop-item ${isVia ? 'is-via' : ''} ${stop.loading || stop.snapping ? 'loading' : ''} ${stop.error ? 'has-error' : ''}`}>
                                     <div className="stop-content">
                                         <div className={`stop-dot ${dotClass}`}></div>
                                         <div className="stop-info">
-                                            <p title={stop.name || stop.input}>
-                                                {stop.loading ? (
-                                                    <span className="stop-loading-text">Buscando dirección...</span>
-                                                ) : (
-                                                    stop.name || stop.input
+                                            <div className="stop-title-row">
+                                                <p title={stop.name || stop.input}>
+                                                    {stop.loading ? (
+                                                        <span className="stop-loading-text">Buscando dirección...</span>
+                                                    ) : stop.snapping ? (
+                                                        <span className="stop-loading-text">Ajustando a carretera...</span>
+                                                    ) : (
+                                                        stop.name || stop.input
+                                                    )}
+                                                </p>
+                                                {isVia && !stop.snapping && (
+                                                    <span className="stop-via-badge" title="Punto de paso arrastrable en el mapa">Paso</span>
                                                 )}
-                                            </p>
+                                            </div>
                                             {stop.error && <span className="stop-error-tag">{stop.error}</span>}
                                         </div>
                                     </div>
@@ -212,6 +224,13 @@ export default function Sidebar({
                             );
                         })}
                     </ul>
+
+                    {hasCalculatedRoute && (
+                        <div className="route-edit-tip">
+                            <span className="material-symbols-outlined">edit_road</span>
+                            <span>Haz clic en la ruta para añadir un punto intermedio o arrastra cualquier punto a otra carretera para desviarla.</span>
+                        </div>
+                    )}
                 </div>
 
                 <div className="input-group">

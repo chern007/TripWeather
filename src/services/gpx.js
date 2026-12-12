@@ -43,12 +43,13 @@ export function generateGpx(routeName, stops = [], routeGeometry = [], routeInfo
   resolvedStops.forEach((stop, index) => {
     const isStart = index === 0;
     const isEnd = index === resolvedStops.length - 1;
-    const sym = isStart ? 'Flag, Green' : isEnd ? 'Flag, Red' : 'Waypoint';
-    const label = stop.name || stop.input || `Punto ${index + 1}`;
+    const sym = isStart ? 'Flag, Green' : isEnd ? 'Flag, Red' : stop.isViaPoint ? 'Dot, Blue' : 'Waypoint';
+    const label = stop.name || stop.input || (stop.isViaPoint ? `Punto de paso ${index}` : `Punto ${index + 1}`);
+    const descPrefix = stop.isViaPoint ? 'Punto de paso' : `Parada ${index + 1}`;
 
     xml += `  <wpt lat="${stop.lat.toFixed(6)}" lon="${stop.lon.toFixed(6)}">\n`;
     xml += `    <name>${escapeXml(label)}</name>\n`;
-    xml += `    <desc>${escapeXml(`Parada ${index + 1}${stop.admin1 ? ` (${stop.admin1})` : ''}`)}</desc>\n`;
+    xml += `    <desc>${escapeXml(`${descPrefix}${stop.admin1 ? ` (${stop.admin1})` : ''}`)}</desc>\n`;
     xml += `    <sym>${sym}</sym>\n`;
     xml += `  </wpt>\n`;
   });

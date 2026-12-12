@@ -244,12 +244,75 @@
   background-color: #ef4444;
 }
 
+.stop-dot.via {
+  background-color: #ffffff;
+  border: 3px solid var(--color-primary);
+  box-sizing: border-box;
+}
+
+.stop-item.is-via {
+  background-color: rgba(30, 41, 59, 0.35);
+  border: 1px dashed rgba(56, 189, 248, 0.25);
+  padding: 8px 10px;
+}
+
+.stop-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.stop-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .stop-info p {
   font-size: 0.875rem;
   color: white;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.stop-item.is-via .stop-info p {
+  font-size: 0.8rem;
+  color: #cbd5e1;
+}
+
+.stop-via-badge {
+  flex-shrink: 0;
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+
+.route-edit-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(43, 124, 238, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  color: #93c5fd;
+  font-size: 0.74rem;
+  line-height: 1.4;
+}
+
+.route-edit-tip .material-symbols-outlined {
+  font-size: 18px;
+  color: #38bdf8;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .stop-item.loading {

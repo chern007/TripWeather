@@ -6,6 +6,7 @@ import {
   geocodeLocation,
   reverseGeocodeLocation,
   parseCoordinates,
+  snapToRoad,
   getRoute,
   sampleRoutePoints,
   getWeatherForRoute,
@@ -66,11 +67,17 @@ function App() {
   });
 
   const [routeGeometry, setRouteGeometry] = useState(null);
+  const [legGeometries, setLegGeometries] = useState([]);
   const [weatherPoints, setWeatherPoints] = useState([]);
   const [routeInfo, setRouteInfo] = useState(null);
   const [routeSegments, setRouteSegments] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
+
+  // Track edits made directly on the map so we don't hijack zoom/pan with fitBounds
+  const suppressAutoFitRef = useRef(false);
+  // Track per-stop async edit versions to avoid stale snap/reverse-geocode overwrites
+  const stopEditVersionsRef = useRef({});
 
   // Saved routes & modal state
   const [savedRoutes, setSavedRoutes] = useState(() => getSavedRoutes());
@@ -172,6 +179,7 @@ function App() {
   const handleMapClick = useCallback(async (lat, lon) => {
     const id = generateId();
     const defaultName = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    suppressAutoFitRef.current = true;
     setStops(prev => [...prev, {
       id,
       input: defaultName,
@@ -194,14 +202,150 @@ function App() {
     }
   }, []);
 
+  // Insert an intermediate via-point into a specific leg of the route (by clicking or dragging the route line)
+  const handleInsertViaPoint = useCallback(async (legIndex, lat, lon, options = {}) => {
+    const { snap = true, wasDragged = false } = options;
+    const id = generateId();
+    const version = 1;
+    stopEditVersionsRef.current[id] = version;
+    const defaultName = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+
+    suppressAutoFitRef.current = true;
+    setStops(prev => {
+      const resolved = prev.filter(s => s.resolved);
+      const nextResolvedStop = resolved[legIndex + 1];
+      let insertIdx = nextResolvedStop
+        ? prev.findIndex(s => s.id === nextResolvedStop.id)
+        : prev.length;
+
+      if (insertIdx <= 0) {
+        insertIdx = Math.min(prev.length, Math.max(1, legIndex + 1));
+      }
+
+      const newViaStop = {
+        id,
+        input: defaultName,
+        name: wasDragged ? 'Ajustando a carretera...' : 'Punto de paso',
+        lat,
+        lon,
+        resolved: true,
+        loading: false,
+        snapping: snap,
+        isViaPoint: true
+      };
+
+      const next = [...prev];
+      next.splice(insertIdx, 0, newViaStop);
+      return next;
+    });
+
+    if (!wasDragged) {
+      showToast('Punto intermedio añadido. Arrástralo a la carretera que quieras.', 'info');
+    }
+
+    let finalLat = lat;
+    let finalLon = lon;
+    let snappedRoadName = '';
+
+    if (snap) {
+      const snapped = await snapToRoad(lat, lon);
+      if (stopEditVersionsRef.current[id] !== version) return;
+
+      if (snapped) {
+        finalLat = snapped.lat;
+        finalLon = snapped.lon;
+        snappedRoadName = snapped.roadName || '';
+        if (wasDragged && snapped.distance > 1500) {
+          showToast('Punto ajustado a la carretera más cercana', 'info');
+        }
+      }
+
+      suppressAutoFitRef.current = true;
+      setStops(prev => prev.map(s => s.id === id ? {
+        ...s,
+        lat: finalLat,
+        lon: finalLon,
+        name: snappedRoadName || `${finalLat.toFixed(4)}, ${finalLon.toFixed(4)}`,
+        snapping: false
+      } : s));
+    }
+
+    // Reverse geocode asynchronously for a human-friendly road/locality label
+    const reverseResult = await reverseGeocodeLocation(finalLat, finalLon);
+    if (stopEditVersionsRef.current[id] !== version) return;
+
+    const resolvedName = reverseResult?.name || snappedRoadName || `${finalLat.toFixed(4)}, ${finalLon.toFixed(4)}`;
+    setStops(prev => prev.map(s => s.id === id ? {
+      ...s,
+      name: resolvedName,
+      country: reverseResult?.country ?? s.country,
+      admin1: reverseResult?.admin1 ?? s.admin1
+    } : s));
+  }, [showToast]);
+
+  // Reposition any existing stop or via-point after dragging it on the map, snapping to the nearest road
+  const handleMoveStopPosition = useCallback(async (stopId, lat, lon) => {
+    const version = (stopEditVersionsRef.current[stopId] || 0) + 1;
+    stopEditVersionsRef.current[stopId] = version;
+
+    // Optimistically move marker immediately and pause recalculation until snapped to road
+    suppressAutoFitRef.current = true;
+    setStops(prev => prev.map(s => s.id === stopId ? {
+      ...s,
+      lat,
+      lon,
+      snapping: true
+    } : s));
+
+    const snapped = await snapToRoad(lat, lon);
+    if (stopEditVersionsRef.current[stopId] !== version) return;
+
+    const finalLat = snapped ? snapped.lat : lat;
+    const finalLon = snapped ? snapped.lon : lon;
+    const snappedRoadName = snapped?.roadName || '';
+
+    if (snapped && snapped.distance > 1500) {
+      showToast('Punto ajustado a la carretera más cercana', 'info');
+    }
+
+    suppressAutoFitRef.current = true;
+    setStops(prev => prev.map(s => s.id === stopId ? {
+      ...s,
+      lat: finalLat,
+      lon: finalLon,
+      name: snappedRoadName || `${finalLat.toFixed(4)}, ${finalLon.toFixed(4)}`,
+      snapping: false
+    } : s));
+
+    // Reverse geocode asynchronously for a readable street/locality label
+    const reverseResult = await reverseGeocodeLocation(finalLat, finalLon);
+    if (stopEditVersionsRef.current[stopId] !== version) return;
+
+    const resolvedName = reverseResult?.name || snappedRoadName || `${finalLat.toFixed(4)}, ${finalLon.toFixed(4)}`;
+    setStops(prev => prev.map(s => s.id === stopId ? {
+      ...s,
+      name: resolvedName,
+      country: reverseResult?.country ?? s.country,
+      admin1: reverseResult?.admin1 ?? s.admin1
+    } : s));
+  }, [showToast]);
+
+  // Remove a stop/via-point directly from the map while preserving map viewport
+  const handleRemoveStopFromMap = useCallback((stopId) => {
+    suppressAutoFitRef.current = true;
+    setStops(prev => prev.filter(s => s.id !== stopId));
+    showToast('Punto eliminado de la ruta', 'info');
+  }, [showToast]);
+
   const lastCalculatedSignatureRef = useRef('');
-  const isCalculatingRef = useRef(false);
+  const calculationRequestIdRef = useRef(0);
 
   const handleCalculateRoute = useCallback(async (currentResolvedStops, isAutoRefresh = false, force = false) => {
     const resolvedStops = currentResolvedStops || stops.filter(s => s.resolved);
 
     if (resolvedStops.length < 2) {
       setRouteGeometry(null);
+      setLegGeometries([]);
       setWeatherPoints([]);
       setRouteSegments([]);
       setRouteInfo(null);
@@ -209,7 +353,7 @@ function App() {
       return;
     }
 
-    const signature = resolvedStops.map(s => `${s.lat.toFixed(4)},${s.lon.toFixed(4)}`).join(';') +
+    const signature = resolvedStops.map(s => `${s.lat.toFixed(5)},${s.lon.toFixed(5)}`).join(';') +
       `|${timeMultiplier}|${startTime.getTime()}`;
 
     // Skip if nothing changed and not forced
@@ -217,13 +361,15 @@ function App() {
       return;
     }
 
-    if (isCalculatingRef.current) return;
-    isCalculatingRef.current = true;
+    const requestId = ++calculationRequestIdRef.current;
     setIsLoading(true);
 
     try {
       // 1. Get route from OSRM
       const route = await getRoute(resolvedStops.map(s => ({ lat: s.lat, lon: s.lon })));
+
+      // Ignore stale responses if a newer calculation started
+      if (requestId !== calculationRequestIdRef.current) return;
 
       if (!route) {
         if (!isAutoRefresh) {
@@ -233,6 +379,7 @@ function App() {
       }
 
       setRouteGeometry(route.geometry);
+      setLegGeometries(route.legGeometries || [route.geometry]);
       setRouteInfo({
         distance: route.distance,
         duration: route.duration,
@@ -252,6 +399,8 @@ function App() {
       // 3. Get weather for each sampled point
       const allWeatherData = await getWeatherForRoute(sampledPoints);
 
+      if (requestId !== calculationRequestIdRef.current) return;
+
       // 4. Create colored route segments based on precipitation
       const segments = createRouteSegments(
         route.geometry,
@@ -267,13 +416,15 @@ function App() {
       lastCalculatedSignatureRef.current = signature;
 
     } catch (error) {
+      if (requestId !== calculationRequestIdRef.current) return;
       console.error('Error calculating route:', error);
       if (!isAutoRefresh) {
         showToast('Error al obtener la información de la ruta', 'error');
       }
     } finally {
-      isCalculatingRef.current = false;
-      setIsLoading(false);
+      if (requestId === calculationRequestIdRef.current) {
+        setIsLoading(false);
+      }
     }
   }, [stops, timeMultiplier, startTime, showToast]);
 
@@ -294,11 +445,12 @@ function App() {
       setRouteName('');
     }
 
-    // Trigger calculation if we have enough stops and not currently loading specific stop details
-    if (resolvedStops.length >= 2 && !stops.some(s => s.loading)) {
+    // Trigger calculation if we have enough stops and not currently loading or snapping coordinates
+    if (resolvedStops.length >= 2 && !stops.some(s => s.loading || s.snapping)) {
       handleCalculateRoute(resolvedStops);
     } else if (resolvedStops.length < 2) {
       setRouteGeometry(null);
+      setLegGeometries([]);
       setWeatherPoints([]);
       setRouteSegments([]);
       setRouteInfo(null);
@@ -324,6 +476,7 @@ function App() {
   const handleClearRoute = useCallback(() => {
     setStops([]);
     setRouteGeometry(null);
+    setLegGeometries([]);
     setWeatherPoints([]);
     setRouteSegments([]);
     setRouteInfo(null);
@@ -509,11 +662,17 @@ function App() {
         </div>
         <Map
           routeGeometry={routeGeometry}
+          legGeometries={legGeometries}
           weatherPoints={weatherPoints}
           stops={stops}
           routeInfo={routeInfo}
           routeSegments={routeSegments}
+          isLoading={isLoading}
           onMapClick={handleMapClick}
+          onInsertViaPoint={handleInsertViaPoint}
+          onMoveStopPosition={handleMoveStopPosition}
+          onRemoveStop={handleRemoveStopFromMap}
+          suppressAutoFitRef={suppressAutoFitRef}
           isMapClickEnabled={isMapClickEnabled}
           setIsMapClickEnabled={setIsMapClickEnabled}
           showSidebar={showSidebar}

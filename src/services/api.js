@@ -161,9 +161,39 @@ export function parseCoordinates(input) {
 }
 
 /**
+ * Snap a geographic coordinate to the nearest drivable road using OSRM Nearest service
+ * @param {number} lat
+ * @param {number} lon
+ * @returns {Promise<{lat: number, lon: number, roadName: string, distance: number} | null>}
+ */
+export async function snapToRoad(lat, lon) {
+  try {
+    const response = await fetch(
+      `${OSRM_BASE_URL}/nearest/v1/driving/${lon},${lat}?number=1`
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+
+    if (data.code === 'Ok' && data.waypoints && data.waypoints.length > 0) {
+      const wp = data.waypoints[0];
+      return {
+        lat: wp.location[1],
+        lon: wp.location[0],
+        roadName: wp.name || '',
+        distance: typeof wp.distance === 'number' ? wp.distance : 0
+      };
+    }
+    return null;
+  } catch (error) {
+    console.warn('OSRM snapToRoad error:', error);
+    return null;
+  }
+}
+
+/**
  * Get route from OSRM between waypoints
  * @param {Array<{lat: number, lon: number}>} waypoints 
- * @returns {Promise<{geometry: Array, legs: Array, duration: number} | null>}
+ * @returns {Promise<{geometry: Array, legGeometries: Array, legs: Array, duration: number, distance: number} | null>}
  */
 export async function getRoute(waypoints) {
   if (waypoints.length < 2) return null;
@@ -177,8 +207,30 @@ export async function getRoute(waypoints) {
 
     if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
       const route = data.routes[0];
+      const geometry = route.geometry.coordinates.map(coord => [coord[1], coord[0]]); // Convert [lon, lat] to [lat, lon]
+
+      // Extract per-leg geometries from OSRM steps so we know exactly which leg a route click belongs to
+      const legGeometries = (route.legs || []).map(leg => {
+        const legCoords = [];
+        if (leg.steps && leg.steps.length > 0) {
+          for (const step of leg.steps) {
+            const stepCoords = step.geometry?.coordinates || [];
+            for (const coord of stepCoords) {
+              const lat = coord[1];
+              const lon = coord[0];
+              const prev = legCoords[legCoords.length - 1];
+              if (!prev || prev[0] !== lat || prev[1] !== lon) {
+                legCoords.push([lat, lon]);
+              }
+            }
+          }
+        }
+        return legCoords;
+      });
+
       return {
-        geometry: route.geometry.coordinates.map(coord => [coord[1], coord[0]]), // Convert [lon, lat] to [lat, lon]
+        geometry,
+        legGeometries: legGeometries.some(g => g.length >= 2) ? legGeometries : [geometry],
         legs: route.legs,
         duration: route.duration, // in seconds
         distance: route.distance // in meters
