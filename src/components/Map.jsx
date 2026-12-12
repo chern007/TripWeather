@@ -43,13 +43,19 @@ function createWeatherIcon(weather, time) {
     });
 }
 
-// Custom stop marker icon (start, regular stop, destination)
-function createStopIcon(number, isStart, isEnd) {
+// Cached stop marker icons so React-Leaflet never calls marker.setIcon() mid-drag
+const stopIconCache = new Map();
+function getStopIcon(number, isStart, isEnd) {
+    const cacheKey = `${number}-${isStart ? 1 : 0}-${isEnd ? 1 : 0}`;
+    if (stopIconCache.has(cacheKey)) {
+        return stopIconCache.get(cacheKey);
+    }
+
     let bgColor = 'linear-gradient(135deg, #58a6ff 0%, #8b5cf6 100%)';
     if (isStart) bgColor = 'linear-gradient(135deg, #238636 0%, #2ea043 100%)';
     if (isEnd) bgColor = 'linear-gradient(135deg, #f85149 0%, #da3633 100%)';
 
-    return L.divIcon({
+    const icon = L.divIcon({
         className: 'stop-marker',
         html: `
       <div class="stop-marker-content" style="background: ${bgColor}">
@@ -60,26 +66,35 @@ function createStopIcon(number, isStart, isEnd) {
         iconAnchor: [18, 18],
         popupAnchor: [0, -20],
     });
+
+    stopIconCache.set(cacheKey, icon);
+    return icon;
 }
 
-// Custom via-point (route shaping) marker icon
-function createViaPointIcon() {
-    return L.divIcon({
-        className: 'via-point-marker',
-        html: `<div class="via-point-content"></div>`,
-        iconSize: [22, 22],
-        iconAnchor: [11, 11],
-        popupAnchor: [0, -14],
-    });
-}
+// Singleton via-point (route shaping) marker icon
+const viaPointIcon = L.divIcon({
+    className: 'via-point-marker',
+    html: `<div class="via-point-content"></div>`,
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+    popupAnchor: [0, -14],
+});
 
-// Custom preview handle shown when hovering along the route line
+// Singleton preview handle shown when hovering along the route line
 const routeHoverIcon = L.divIcon({
     className: 'route-hover-marker',
     html: `<div class="route-hover-handle"><span class="route-hover-plus">+</span></div>`,
     iconSize: [24, 24],
     iconAnchor: [12, 12],
 });
+
+function buildRubberBandPoints(prevStop, currentLatLng, nextStop) {
+    const pts = [];
+    if (prevStop) pts.push([prevStop.lat, prevStop.lon]);
+    pts.push(currentLatLng);
+    if (nextStop) pts.push([nextStop.lat, nextStop.lon]);
+    return pts;
+}
 
 /**
  * Find the closest point on any route leg within tolerancePx screen pixels
@@ -147,10 +162,13 @@ function findClosestPointOnRoute(map, cursorPt, cursorLatLng, legGeometries, leg
 
             if (distPx < bestDistPx) {
                 bestDistPx = distPx;
+                const lat = a[0] + t * (b[0] - a[0]);
+                const lon = a[1] + t * (b[1] - a[1]);
                 best = {
                     legIndex: legIdx,
-                    lat: a[0] + t * (b[0] - a[0]),
-                    lon: a[1] + t * (b[1] - a[1]),
+                    lat,
+                    lon,
+                    position: [lat, lon],
                     distPx
                 };
             }
@@ -214,23 +232,168 @@ function MapClickHandler({ onMapClick, lastRouteInteractionRef }) {
     return null;
 }
 
-// Component for interactive route hover, click-to-insert, and direct drag-to-reshape
-function RouteShaper({
+// Memoized draggable marker so async stop updates (e.g. reverse geocoding name) never reset position mid-drag
+function DraggableStopMarker({
+    stop,
+    prevStop,
+    nextStop,
+    isStart,
+    isEnd,
+    isVia,
+    displayNumber,
+    icon,
+    activeDragRef,
+    lastRouteInteractionRef,
+    clearHoverPoint,
+    updateRubberBand,
+    clearRubberBand,
+    onMoveStopPosition,
+    onRemoveStop
+}) {
+    // Only create a new position tuple when numeric coordinates actually change
+    const position = useMemo(() => [stop.lat, stop.lon], [stop.lat, stop.lon]);
+
+    const eventHandlers = useMemo(() => ({
+        dragstart: (e) => {
+            activeDragRef.current = true;
+            e.target.closeTooltip();
+            e.target.closePopup();
+            clearHoverPoint();
+            updateRubberBand(buildRubberBandPoints(prevStop, [stop.lat, stop.lon], nextStop));
+        },
+        drag: (e) => {
+            const { lat, lng } = e.target.getLatLng();
+            updateRubberBand(buildRubberBandPoints(prevStop, [lat, lng], nextStop));
+        },
+        dragend: (e) => {
+            const { lat, lng } = e.target.getLatLng();
+            activeDragRef.current = false;
+            clearRubberBand();
+            if (lastRouteInteractionRef) {
+                lastRouteInteractionRef.current = Date.now();
+            }
+            onMoveStopPosition?.(stop.id, lat, lng);
+        },
+        contextmenu: (e) => {
+            if (isVia) {
+                L.DomEvent.preventDefault(e);
+                L.DomEvent.stopPropagation(e);
+                onRemoveStop?.(stop.id);
+            }
+        }
+    }), [
+        activeDragRef,
+        clearHoverPoint,
+        clearRubberBand,
+        isVia,
+        lastRouteInteractionRef,
+        nextStop,
+        onMoveStopPosition,
+        onRemoveStop,
+        prevStop,
+        stop.id,
+        stop.lat,
+        stop.lon,
+        updateRubberBand
+    ]);
+
+    return (
+        <Marker
+            position={position}
+            draggable={true}
+            zIndexOffset={isVia ? 600 : 500}
+            icon={icon}
+            eventHandlers={eventHandlers}
+        >
+            <Tooltip direction="top" offset={[0, isVia ? -12 : -18]} className="route-shaper-tooltip">
+                {isVia
+                    ? `${stop.name} · Arrastra para mover (clic dcho. borrar)`
+                    : `${stop.name} · Arrastra para mover`
+                }
+            </Tooltip>
+            <Popup className="custom-popup">
+                <div className="popup-content stop-popup">
+                    <span className={`popup-stop-badge ${isStart ? 'start' : isEnd ? 'end' : isVia ? 'via' : 'middle'}`}>
+                        {isStart ? 'Inicio' : isEnd ? 'Destino' : isVia ? 'Punto de paso' : `Parada ${displayNumber}`}
+                    </span>
+                    <h3>{stop.name}</h3>
+                    <p className="popup-coords">
+                        {stop.lat.toFixed(4)}, {stop.lon.toFixed(4)}
+                    </p>
+                    {stop.admin1 && <p className="popup-region">{stop.admin1}, {stop.country}</p>}
+                    <p className="popup-drag-hint">
+                        Arrastra este marcador a otra carretera para recalcular la ruta
+                    </p>
+                    {onRemoveStop && (
+                        <button
+                            type="button"
+                            className="popup-delete-btn"
+                            onClick={() => onRemoveStop(stop.id)}
+                        >
+                            <span className="material-symbols-outlined">delete</span>
+                            <span>Eliminar punto</span>
+                        </button>
+                    )}
+                </div>
+            </Popup>
+        </Marker>
+    );
+}
+
+/**
+ * Handles all interactive route shaping and draggable stop/via-point markers.
+ * Uses an imperative Leaflet polyline for the dashed rubber-band preview during drags
+ * so dragging never triggers React re-renders or resets Marker positions/icons.
+ */
+function RouteInteractionLayer({
     legGeometries,
     resolvedStops,
-    draggingStop,
+    stopMarkersData,
     onInsertViaPoint,
+    onMoveStopPosition,
+    onRemoveStop,
     lastRouteInteractionRef
 }) {
     const map = useMap();
     const [hoverPoint, setHoverPoint] = useState(null);
-    // Keep dragOrigin frozen during drag so React never resets Leaflet's Marker position mid-drag
-    const [dragOrigin, setDragOrigin] = useState(null);
-    const [draggingPreviewPos, setDraggingPreviewPos] = useState(null);
 
-    const isDraggingPreviewRef = useRef(false);
+    const activeDragRef = useRef(false);
     const didDragPreviewRef = useRef(false);
+    const dragLegIndexRef = useRef(0);
     const lastInsertTsRef = useRef(0);
+    const rubberBandLineRef = useRef(null);
+
+    const clearRubberBand = useCallback(() => {
+        if (rubberBandLineRef.current) {
+            rubberBandLineRef.current.remove();
+            rubberBandLineRef.current = null;
+        }
+    }, []);
+
+    const updateRubberBand = useCallback((points) => {
+        if (!points || points.length < 2) {
+            clearRubberBand();
+            return;
+        }
+        if (!rubberBandLineRef.current) {
+            rubberBandLineRef.current = L.polyline(points, {
+                color: '#38bdf8',
+                weight: 4,
+                opacity: 0.95,
+                dashArray: '8, 10',
+                lineCap: 'round',
+                lineJoin: 'round',
+                interactive: false
+            }).addTo(map);
+        } else {
+            rubberBandLineRef.current.setLatLngs(points);
+        }
+    }, [map, clearRubberBand]);
+
+    // Ensure rubber-band polyline is always cleaned up on unmount
+    useEffect(() => {
+        return () => clearRubberBand();
+    }, [clearRubberBand]);
 
     // Precompute bounding boxes for each leg to keep mousemove fast even on long routes
     const legBounds = useMemo(() => {
@@ -259,7 +422,7 @@ function RouteShaper({
 
     useMapEvents({
         mousemove: (e) => {
-            if (isDraggingPreviewRef.current || draggingStop || !legGeometries || legGeometries.length === 0) {
+            if (activeDragRef.current || !legGeometries || legGeometries.length === 0) {
                 return;
             }
 
@@ -289,51 +452,32 @@ function RouteShaper({
             }
         },
         mouseout: () => {
-            if (!isDraggingPreviewRef.current) {
+            if (!activeDragRef.current) {
                 setHoverPoint(null);
             }
         },
         dragstart: () => {
-            if (!isDraggingPreviewRef.current) {
+            if (!activeDragRef.current) {
                 setHoverPoint(null);
             }
         },
         zoomstart: () => {
-            if (!isDraggingPreviewRef.current) {
+            if (!activeDragRef.current) {
                 setHoverPoint(null);
             }
         }
     });
 
-    // Build live rubber-band dashed preview polyline when dragging either a new point or an existing stop
-    const previewLinePositions = useMemo(() => {
-        if (dragOrigin && draggingPreviewPos) {
-            const prevStop = resolvedStops[dragOrigin.legIndex];
-            const nextStop = resolvedStops[dragOrigin.legIndex + 1];
-            const pts = [];
-            if (prevStop) pts.push([prevStop.lat, prevStop.lon]);
-            pts.push(draggingPreviewPos);
-            if (nextStop) pts.push([nextStop.lat, nextStop.lon]);
-            return pts.length >= 2 ? pts : null;
-        }
-        if (draggingStop) {
-            const prevStop = draggingStop.index > 0 ? resolvedStops[draggingStop.index - 1] : null;
-            const nextStop = draggingStop.index < resolvedStops.length - 1 ? resolvedStops[draggingStop.index + 1] : null;
-            const pts = [];
-            if (prevStop) pts.push([prevStop.lat, prevStop.lon]);
-            pts.push(draggingStop.pos);
-            if (nextStop) pts.push([nextStop.lat, nextStop.lon]);
-            return pts.length >= 2 ? pts : null;
-        }
-        return null;
-    }, [dragOrigin, draggingPreviewPos, draggingStop, resolvedStops]);
+    const clearHoverPoint = useCallback(() => {
+        setHoverPoint(prev => (prev ? null : prev));
+    }, []);
 
-    const activePreviewMarker = dragOrigin || (!draggingStop ? hoverPoint : null);
+    const hasRoute = resolvedStops.length >= 2 && legGeometries && legGeometries.length > 0;
 
     return (
         <>
             {/* Wide transparent hit polylines per leg for reliable click/tap insertion (desktop & mobile) */}
-            {legGeometries && legGeometries.map((legPositions, legIdx) => (
+            {hasRoute && legGeometries.map((legPositions, legIdx) => (
                 legPositions && legPositions.length >= 2 && (
                     <Polyline
                         key={`leg-hit-${legIdx}`}
@@ -365,26 +509,10 @@ function RouteShaper({
                 )
             ))}
 
-            {/* Dashed live preview polyline while dragging a point */}
-            {previewLinePositions && (
-                <Polyline
-                    positions={previewLinePositions}
-                    interactive={false}
-                    pathOptions={{
-                        color: '#38bdf8',
-                        weight: 4,
-                        opacity: 0.95,
-                        dashArray: '8, 10',
-                        lineCap: 'round',
-                        lineJoin: 'round'
-                    }}
-                />
-            )}
-
             {/* Draggable hover handle along the route (click to insert OR drag directly to reshape) */}
-            {activePreviewMarker && (
+            {hasRoute && hoverPoint && (
                 <Marker
-                    position={[activePreviewMarker.lat, activePreviewMarker.lon]}
+                    position={hoverPoint.position}
                     icon={routeHoverIcon}
                     draggable={true}
                     zIndexOffset={700}
@@ -392,32 +520,33 @@ function RouteShaper({
                         click: (e) => {
                             L.DomEvent.stopPropagation(e);
                             if (didDragPreviewRef.current) return;
-                            const { legIndex, lat, lon } = activePreviewMarker;
+                            const { legIndex, lat, lon } = hoverPoint;
                             setHoverPoint(null);
                             triggerInsertViaPoint(legIndex, lat, lon, { snap: false, wasDragged: false });
                         },
-                        dragstart: () => {
-                            isDraggingPreviewRef.current = true;
+                        dragstart: (e) => {
+                            activeDragRef.current = true;
                             didDragPreviewRef.current = true;
-                            setDragOrigin({
-                                legIndex: activePreviewMarker.legIndex,
-                                lat: activePreviewMarker.lat,
-                                lon: activePreviewMarker.lon
-                            });
-                            setDraggingPreviewPos([activePreviewMarker.lat, activePreviewMarker.lon]);
+                            dragLegIndexRef.current = hoverPoint.legIndex;
+                            e.target.closeTooltip();
+                            const prevStop = resolvedStops[hoverPoint.legIndex];
+                            const nextStop = resolvedStops[hoverPoint.legIndex + 1];
+                            updateRubberBand(buildRubberBandPoints(prevStop, [hoverPoint.lat, hoverPoint.lon], nextStop));
                         },
                         drag: (e) => {
-                            const latlng = e.target.getLatLng();
-                            setDraggingPreviewPos([latlng.lat, latlng.lng]);
+                            const { lat, lng } = e.target.getLatLng();
+                            const legIdx = dragLegIndexRef.current;
+                            const prevStop = resolvedStops[legIdx];
+                            const nextStop = resolvedStops[legIdx + 1];
+                            updateRubberBand(buildRubberBandPoints(prevStop, [lat, lng], nextStop));
                         },
                         dragend: (e) => {
-                            const latlng = e.target.getLatLng();
-                            const targetLegIndex = dragOrigin ? dragOrigin.legIndex : activePreviewMarker.legIndex;
-                            isDraggingPreviewRef.current = false;
-                            setDragOrigin(null);
-                            setDraggingPreviewPos(null);
+                            const { lat, lng } = e.target.getLatLng();
+                            const targetLegIndex = dragLegIndexRef.current;
+                            activeDragRef.current = false;
+                            clearRubberBand();
                             setHoverPoint(null);
-                            triggerInsertViaPoint(targetLegIndex, latlng.lat, latlng.lng, {
+                            triggerInsertViaPoint(targetLegIndex, lat, lng, {
                                 snap: true,
                                 wasDragged: true
                             });
@@ -427,13 +556,33 @@ function RouteShaper({
                         }
                     }}
                 >
-                    {!dragOrigin && (
-                        <Tooltip direction="top" offset={[0, -14]} className="route-shaper-tooltip">
-                            Clic para añadir punto · Arrastra para desviar
-                        </Tooltip>
-                    )}
+                    <Tooltip direction="top" offset={[0, -14]} className="route-shaper-tooltip">
+                        Clic para añadir punto · Arrastra para desviar
+                    </Tooltip>
                 </Marker>
             )}
+
+            {/* Stop & Via-Point markers (all draggable to reshape route onto any road) */}
+            {stopMarkersData.map(({ stop, index, isStart, isEnd, isVia, displayNumber, icon }) => (
+                <DraggableStopMarker
+                    key={`stop-${stop.id}`}
+                    stop={stop}
+                    prevStop={index > 0 ? resolvedStops[index - 1] : null}
+                    nextStop={index < resolvedStops.length - 1 ? resolvedStops[index + 1] : null}
+                    isStart={isStart}
+                    isEnd={isEnd}
+                    isVia={isVia}
+                    displayNumber={displayNumber}
+                    icon={icon}
+                    activeDragRef={activeDragRef}
+                    lastRouteInteractionRef={lastRouteInteractionRef}
+                    clearHoverPoint={clearHoverPoint}
+                    updateRubberBand={updateRubberBand}
+                    clearRubberBand={clearRubberBand}
+                    onMoveStopPosition={onMoveStopPosition}
+                    onRemoveStop={onRemoveStop}
+                />
+            ))}
         </>
     );
 }
@@ -458,7 +607,6 @@ export default function Map({
 }) {
     const mapRef = useRef(null);
     const lastRouteInteractionRef = useRef(0);
-    const [draggingStop, setDraggingStop] = useState(null);
 
     // Center on Spain by default
     const defaultCenter = [40.4168, -3.7038]; // Madrid
@@ -475,7 +623,7 @@ export default function Map({
         return [];
     }, [legGeometries, routeGeometry]);
 
-    // Precompute stop numbering so via-points stay compact dots while main stops keep sequential numbers
+    // Precompute stop numbering, stable position tuples, and cached icons
     const stopMarkersData = useMemo(() => {
         const result = [];
         let regularCounter = 0;
@@ -493,7 +641,9 @@ export default function Map({
                 isStart,
                 isEnd,
                 isVia,
-                displayNumber: regularCounter
+                displayNumber: regularCounter,
+                position: [stop.lat, stop.lon],
+                icon: isVia ? viaPointIcon : getStopIcon(regularCounter, isStart, isEnd)
             });
         }
         return result;
@@ -586,91 +736,16 @@ export default function Map({
                     )
                 )}
 
-                {/* Interactive route shaper: click on route to add via-point or drag directly to detour */}
-                {resolvedStops.length >= 2 && effectiveLegGeometries.length > 0 && (
-                    <RouteShaper
-                        legGeometries={effectiveLegGeometries}
-                        resolvedStops={resolvedStops}
-                        draggingStop={draggingStop}
-                        onInsertViaPoint={onInsertViaPoint}
-                        lastRouteInteractionRef={lastRouteInteractionRef}
-                    />
-                )}
-
-                {/* Stop & Via-Point markers (all draggable to reshape route onto any road) */}
-                {stopMarkersData.map(({ stop, index, isStart, isEnd, isVia, displayNumber }) => (
-                    <Marker
-                        key={`stop-${stop.id}`}
-                        position={[stop.lat, stop.lon]}
-                        draggable={true}
-                        zIndexOffset={isVia ? 600 : 500}
-                        icon={isVia
-                            ? createViaPointIcon()
-                            : createStopIcon(displayNumber, isStart, isEnd)
-                        }
-                        eventHandlers={{
-                            dragstart: () => {
-                                setDraggingStop({
-                                    id: stop.id,
-                                    index,
-                                    pos: [stop.lat, stop.lon]
-                                });
-                            },
-                            drag: (e) => {
-                                const latlng = e.target.getLatLng();
-                                setDraggingStop(prev => prev ? {
-                                    ...prev,
-                                    pos: [latlng.lat, latlng.lng]
-                                } : null);
-                            },
-                            dragend: (e) => {
-                                const latlng = e.target.getLatLng();
-                                setDraggingStop(null);
-                                lastRouteInteractionRef.current = Date.now();
-                                onMoveStopPosition?.(stop.id, latlng.lat, latlng.lng);
-                            },
-                            contextmenu: (e) => {
-                                if (isVia) {
-                                    L.DomEvent.preventDefault(e);
-                                    L.DomEvent.stopPropagation(e);
-                                    onRemoveStop?.(stop.id);
-                                }
-                            }
-                        }}
-                    >
-                        <Tooltip direction="top" offset={[0, isVia ? -12 : -18]} className="route-shaper-tooltip">
-                            {isVia
-                                ? `${stop.name} · Arrastra para mover (clic dcho. borrar)`
-                                : `${stop.name} · Arrastra para mover`
-                            }
-                        </Tooltip>
-                        <Popup className="custom-popup">
-                            <div className="popup-content stop-popup">
-                                <span className={`popup-stop-badge ${isStart ? 'start' : isEnd ? 'end' : isVia ? 'via' : 'middle'}`}>
-                                    {isStart ? 'Inicio' : isEnd ? 'Destino' : isVia ? 'Punto de paso' : `Parada ${displayNumber}`}
-                                </span>
-                                <h3>{stop.name}</h3>
-                                <p className="popup-coords">
-                                    {stop.lat.toFixed(4)}, {stop.lon.toFixed(4)}
-                                </p>
-                                {stop.admin1 && <p className="popup-region">{stop.admin1}, {stop.country}</p>}
-                                <p className="popup-drag-hint">
-                                    Arrastra este marcador a otra carretera para recalcular la ruta
-                                </p>
-                                {onRemoveStop && (
-                                    <button
-                                        type="button"
-                                        className="popup-delete-btn"
-                                        onClick={() => onRemoveStop(stop.id)}
-                                    >
-                                        <span className="material-symbols-outlined">delete</span>
-                                        <span>Eliminar punto</span>
-                                    </button>
-                                )}
-                            </div>
-                        </Popup>
-                    </Marker>
-                ))}
+                {/* Interactive route shaper + draggable stop/via-point markers */}
+                <RouteInteractionLayer
+                    legGeometries={effectiveLegGeometries}
+                    resolvedStops={resolvedStops}
+                    stopMarkersData={stopMarkersData}
+                    onInsertViaPoint={onInsertViaPoint}
+                    onMoveStopPosition={onMoveStopPosition}
+                    onRemoveStop={onRemoveStop}
+                    lastRouteInteractionRef={lastRouteInteractionRef}
+                />
 
                 {/* Weather markers with time */}
                 {weatherPoints && weatherPoints.map((point, index) => (
