@@ -10,7 +10,9 @@ import {
   getRoute,
   sampleRoutePoints,
   getWeatherForRoute,
-  createRouteSegments
+  filterSignificantWeatherPoints,
+  createRouteSegments,
+  WEATHER_MODELS
 } from './services/api';
 import {
   loadActiveSession,
@@ -42,6 +44,11 @@ function App() {
   const [timeMultiplier, setTimeMultiplier] = useState(() => {
     const session = loadActiveSession();
     return session?.timeMultiplier ?? 1.0;
+  });
+
+  const [weatherModel, setWeatherModel] = useState(() => {
+    const session = loadActiveSession();
+    return session?.weatherModel || 'best_match';
   });
 
   const [startTime, setStartTime] = useState(() => {
@@ -97,19 +104,20 @@ function App() {
 
   const generateId = () => `stop-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 
-  // Save active session automatically whenever stops, times, or name change
+  // Save active session automatically whenever stops, times, model, or name change
   useEffect(() => {
     if (stops && stops.length > 0) {
       saveActiveSession({
         stops,
         startTime,
         timeMultiplier,
+        weatherModel,
         routeName
       });
     } else {
       clearActiveSession();
     }
-  }, [stops, startTime, timeMultiplier, routeName]);
+  }, [stops, startTime, timeMultiplier, weatherModel, routeName]);
 
   const handleAddStop = useCallback(async (input) => {
     const id = generateId();
@@ -354,7 +362,7 @@ function App() {
     }
 
     const signature = resolvedStops.map(s => `${s.lat.toFixed(5)},${s.lon.toFixed(5)}`).join(';') +
-      `|${timeMultiplier}|${startTime.getTime()}`;
+      `|${timeMultiplier}|${startTime.getTime()}|${weatherModel}`;
 
     // Skip if nothing changed and not forced
     if (!force && !isAutoRefresh && lastCalculatedSignatureRef.current === signature) {
@@ -388,30 +396,31 @@ function App() {
 
       const adjustedDuration = route.duration * timeMultiplier;
 
-      // 2. Sample points along the route for weather (every 15 minutes)
+      // 2. Sample points densely using real OSRM step durations (every ~15 min)
       const sampledPoints = sampleRoutePoints(
-        route.geometry,
+        route,
         adjustedDuration,
         startTime,
-        15
+        15,
+        timeMultiplier
       );
 
-      // 3. Get weather for each sampled point
-      const allWeatherData = await getWeatherForRoute(sampledPoints);
+      // 3. Get rich weather for all sampled points in a single Open-Meteo batch request
+      const allWeatherData = await getWeatherForRoute(sampledPoints, weatherModel);
 
       if (requestId !== calculationRequestIdRef.current) return;
 
-      // 4. Create colored route segments based on precipitation
+      // 4. Create colored route segments from dense weather points (distance-accurate midpoint splitting)
       const segments = createRouteSegments(
         route.geometry,
         allWeatherData,
-        adjustedDuration,
-        startTime
+        route.cumulativeDistances
       );
       setRouteSegments(segments);
 
-      // 5. Show weather points
-      setWeatherPoints(allWeatherData);
+      // 5. Show filtered significant weather markers so the map stays clean & readable
+      const visibleWeatherMarkers = filterSignificantWeatherPoints(allWeatherData, 9);
+      setWeatherPoints(visibleWeatherMarkers);
       setLastUpdated(new Date());
       lastCalculatedSignatureRef.current = signature;
 
@@ -426,7 +435,7 @@ function App() {
         setIsLoading(false);
       }
     }
-  }, [stops, timeMultiplier, startTime, showToast]);
+  }, [stops, timeMultiplier, startTime, weatherModel, showToast]);
 
   // Automatic route calculation effect
   useEffect(() => {
@@ -456,9 +465,9 @@ function App() {
       setRouteInfo(null);
       lastCalculatedSignatureRef.current = '';
     }
-  }, [stops, timeMultiplier, startTime, handleCalculateRoute]);
+  }, [stops, timeMultiplier, startTime, weatherModel, handleCalculateRoute]);
 
-  // Auto-refresh interval (every 1 minute)
+  // Auto-refresh interval (every 10 minutes — weather models update hourly, avoids rate limits)
   useEffect(() => {
     if (!routeGeometry || stops.length < 2) return;
 
@@ -467,7 +476,7 @@ function App() {
       if (resolved.length >= 2) {
         handleCalculateRoute(resolved, true, true);
       }
-    }, 60000);
+    }, 600000);
 
     return () => clearInterval(intervalId);
   }, [routeGeometry, stops, handleCalculateRoute]);
@@ -652,6 +661,9 @@ function App() {
             isLoading={isLoading}
             timeMultiplier={timeMultiplier}
             onTimeMultiplierChange={setTimeMultiplier}
+            weatherModel={weatherModel}
+            onWeatherModelChange={setWeatherModel}
+            weatherModels={WEATHER_MODELS}
             lastUpdated={lastUpdated}
             onExportGpx={() => handleExportGpx()}
             onImportGpx={handleImportGpx}
@@ -672,6 +684,7 @@ function App() {
           onInsertViaPoint={handleInsertViaPoint}
           onMoveStopPosition={handleMoveStopPosition}
           onRemoveStop={handleRemoveStopFromMap}
+          onNotify={showToast}
           suppressAutoFitRef={suppressAutoFitRef}
           isMapClickEnabled={isMapClickEnabled}
           setIsMapClickEnabled={setIsMapClickEnabled}

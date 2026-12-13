@@ -43,6 +43,7 @@ export function saveActiveSession(session) {
       })),
       startTime: session.startTime instanceof Date ? session.startTime.toISOString() : session.startTime,
       timeMultiplier: session.timeMultiplier ?? 1.0,
+      weatherModel: session.weatherModel || 'best_match',
       routeName: session.routeName || '',
       updatedAt: new Date().toISOString()
     };

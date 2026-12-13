@@ -161,6 +161,16 @@
   color: #64748b;
 }
 
+.select-input {
+  cursor: pointer;
+  padding-right: 12px;
+}
+
+.select-input option {
+  background-color: #0f172a;
+  color: white;
+}
+
 .add-input-group {
   display: flex;
   justify-content: center;

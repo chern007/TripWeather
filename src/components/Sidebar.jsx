@@ -12,6 +12,9 @@ export default function Sidebar({
     isLoading,
     timeMultiplier = 1.0,
     onTimeMultiplierChange,
+    weatherModel = 'best_match',
+    onWeatherModelChange,
+    weatherModels = [],
     lastUpdated,
     onExportGpx,
     onImportGpx,
@@ -271,6 +274,27 @@ export default function Sidebar({
                         </div>
                     </div>
                 </div>
+
+                {weatherModels.length > 0 && onWeatherModelChange && (
+                    <div className="input-group">
+                        <label className="input-label">Modelo meteorológico</label>
+                        <div className="input-wrapper">
+                            <span className="material-symbols-outlined input-icon">cloud_sync</span>
+                            <select
+                                value={weatherModel}
+                                onChange={(e) => onWeatherModelChange(e.target.value)}
+                                className="text-input select-input"
+                                disabled={isLoading}
+                            >
+                                {weatherModels.map(m => (
+                                    <option key={m.id} value={m.id}>
+                                        {m.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    </div>
+                )}
 
                 <div className="sidebar-actions">
                     <button

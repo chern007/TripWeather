@@ -3,8 +3,19 @@
 const OSRM_BASE_URL = 'https://router.project-osrm.org';
 const OPEN_METEO_GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const OPEN_METEO_WEATHER_URL = 'https://api.open-meteo.com/v1/forecast';
+const RAINVIEWER_API_URL = 'https://api.rainviewer.com/public/weather-maps.json';
 
 const NOMINATIM_BASE_URL = 'https://nominatim.openstreetmap.org';
+
+/**
+ * Available Open-Meteo weather models well-suited for Spain & Europe
+ */
+export const WEATHER_MODELS = [
+  { id: 'best_match', label: 'Automático (ICON-EU / ECMWF)' },
+  { id: 'icon_eu', label: 'ICON-EU (7 km · Europa)' },
+  { id: 'ecmwf_ifs025', label: 'ECMWF IFS (Europeo)' },
+  { id: 'meteofrance_seamless', label: 'Météo-France (ARPEGE/AROME)' }
+];
 
 /**
  * Geocode a location name or full street address to coordinates using Nominatim (OpenStreetMap)
@@ -207,30 +218,99 @@ export async function getRoute(waypoints) {
 
     if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
       const route = data.routes[0];
-      const geometry = route.geometry.coordinates.map(coord => [coord[1], coord[0]]); // Convert [lon, lat] to [lat, lon]
+      const overviewGeometry = route.geometry.coordinates.map(coord => [coord[1], coord[0]]); // Convert [lon, lat] to [lat, lon]
 
-      // Extract per-leg geometries from OSRM steps so we know exactly which leg a route click belongs to
-      const legGeometries = (route.legs || []).map(leg => {
+      // Extract per-leg geometries AND real cumulative step durations/distances from OSRM steps
+      const legGeometries = [];
+      const timedGeometry = [];
+      const cumulativeDurations = []; // Raw OSRM seconds at each vertex of timedGeometry
+      const cumulativeDistances = []; // Kilometers at each vertex of timedGeometry
+      let accDuration = 0;
+      let accDistance = 0;
+
+      for (const leg of route.legs || []) {
         const legCoords = [];
         if (leg.steps && leg.steps.length > 0) {
           for (const step of leg.steps) {
             const stepCoords = step.geometry?.coordinates || [];
-            for (const coord of stepCoords) {
-              const lat = coord[1];
-              const lon = coord[0];
-              const prev = legCoords[legCoords.length - 1];
-              if (!prev || prev[0] !== lat || prev[1] !== lon) {
+            if (stepCoords.length === 0) continue;
+
+            const stepPoints = stepCoords.map(c => [c[1], c[0]]);
+            const stepSegDists = [];
+            let stepTotalDist = 0;
+            for (let k = 1; k < stepPoints.length; k++) {
+              const d = haversineDistance(
+                stepPoints[k - 1][0], stepPoints[k - 1][1],
+                stepPoints[k][0], stepPoints[k][1]
+              );
+              stepSegDists.push(d);
+              stepTotalDist += d;
+            }
+
+            const stepDur = typeof step.duration === 'number' ? step.duration : 0;
+
+            for (let k = 0; k < stepPoints.length; k++) {
+              const [lat, lon] = stepPoints[k];
+              const prevLeg = legCoords[legCoords.length - 1];
+              if (!prevLeg || prevLeg[0] !== lat || prevLeg[1] !== lon) {
                 legCoords.push([lat, lon]);
+              }
+
+              if (k === 0) {
+                const prevTimed = timedGeometry[timedGeometry.length - 1];
+                if (!prevTimed || prevTimed[0] !== lat || prevTimed[1] !== lon) {
+                  timedGeometry.push([lat, lon]);
+                  cumulativeDurations.push(accDuration);
+                  cumulativeDistances.push(accDistance);
+                }
+              } else {
+                const segDist = stepSegDists[k - 1];
+                const segDur = stepTotalDist > 0
+                  ? stepDur * (segDist / stepTotalDist)
+                  : stepDur / (stepPoints.length - 1);
+                accDuration += segDur;
+                accDistance += segDist;
+
+                const prevTimed = timedGeometry[timedGeometry.length - 1];
+                if (!prevTimed || prevTimed[0] !== lat || prevTimed[1] !== lon) {
+                  timedGeometry.push([lat, lon]);
+                  cumulativeDurations.push(accDuration);
+                  cumulativeDistances.push(accDistance);
+                } else {
+                  cumulativeDurations[cumulativeDurations.length - 1] = accDuration;
+                  cumulativeDistances[cumulativeDistances.length - 1] = accDistance;
+                }
               }
             }
           }
         }
-        return legCoords;
-      });
+        legGeometries.push(legCoords);
+      }
+
+      const useTimed = timedGeometry.length >= 2 && accDuration > 0;
+      const finalGeometry = useTimed ? timedGeometry : overviewGeometry;
+
+      // Build fallback cumulative distances/durations if steps geometry was unavailable
+      let finalCumDistances = cumulativeDistances;
+      let finalCumDurations = cumulativeDurations;
+      if (!useTimed) {
+        finalCumDistances = [0];
+        for (let i = 1; i < finalGeometry.length; i++) {
+          const d = haversineDistance(
+            finalGeometry[i - 1][0], finalGeometry[i - 1][1],
+            finalGeometry[i][0], finalGeometry[i][1]
+          );
+          finalCumDistances.push(finalCumDistances[i - 1] + d);
+        }
+        const totalDist = finalCumDistances[finalCumDistances.length - 1] || 1;
+        finalCumDurations = finalCumDistances.map(d => (d / totalDist) * route.duration);
+      }
 
       return {
-        geometry,
-        legGeometries: legGeometries.some(g => g.length >= 2) ? legGeometries : [geometry],
+        geometry: finalGeometry,
+        cumulativeDurations: finalCumDurations,
+        cumulativeDistances: finalCumDistances,
+        legGeometries: legGeometries.some(g => g.length >= 2) ? legGeometries : [finalGeometry],
         legs: route.legs,
         duration: route.duration, // in seconds
         distance: route.distance // in meters
@@ -244,169 +324,413 @@ export async function getRoute(waypoints) {
 }
 
 /**
- * Get weather forecast for a specific location and time
- * Uses local time formatting to avoid timezone issues
- * @param {number} lat 
- * @param {number} lon 
- * @param {Date} datetime 
- * @returns {Promise<{temperature: number, precipitation: number, weatherCode: number} | null>}
+ * Fetch latest live rain radar tile template from RainViewer (free, CORS-open)
+ * @returns {Promise<{tileUrl: string, timestamp: number} | null>}
  */
-export async function getWeatherAtTime(lat, lon, datetime) {
+export async function getRainViewerRadarTileUrl() {
   try {
-    // Format date in local time to avoid timezone conversion issues
-    const year = datetime.getFullYear();
-    const month = String(datetime.getMonth() + 1).padStart(2, '0');
-    const day = String(datetime.getDate()).padStart(2, '0');
-    const startDate = `${year}-${month}-${day}`;
-
-    const nextDay = new Date(datetime);
-    nextDay.setDate(nextDay.getDate() + 1);
-    const endDate = `${nextDay.getFullYear()}-${String(nextDay.getMonth() + 1).padStart(2, '0')}-${String(nextDay.getDate()).padStart(2, '0')}`;
-
-    const response = await fetch(
-      `${OPEN_METEO_WEATHER_URL}?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,precipitation,weather_code&start_date=${startDate}&end_date=${endDate}&timezone=Europe/Madrid`
-    );
+    const response = await fetch(RAINVIEWER_API_URL);
+    if (!response.ok) return null;
     const data = await response.json();
-
-    if (data.hourly && data.hourly.time) {
-      const targetHour = datetime.getHours();
-
-      // Find the closest hour for the target date
-      const hourIndex = data.hourly.time.findIndex(t => {
-        const parts = t.split('T');
-        if (parts[0] !== startDate) return false;
-        const hour = parseInt(parts[1].split(':')[0], 10);
-        return hour === targetHour;
-      });
-
-      if (hourIndex !== -1) {
-        return {
-          temperature: data.hourly.temperature_2m[hourIndex],
-          precipitation: data.hourly.precipitation[hourIndex],
-          weatherCode: data.hourly.weather_code[hourIndex]
-        };
-      }
-
-      // Fallback: use first available hour of the target date
-      const fallbackIndex = data.hourly.time.findIndex(t => t.startsWith(startDate));
-      if (fallbackIndex !== -1) {
-        return {
-          temperature: data.hourly.temperature_2m[fallbackIndex],
-          precipitation: data.hourly.precipitation[fallbackIndex],
-          weatherCode: data.hourly.weather_code[fallbackIndex]
-        };
-      }
+    const pastFrames = data?.radar?.past;
+    if (!data?.host || !Array.isArray(pastFrames) || pastFrames.length === 0) {
+      return null;
     }
-    return null;
+    const latest = pastFrames[pastFrames.length - 1];
+    return {
+      tileUrl: `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`,
+      timestamp: latest.time
+    };
   } catch (error) {
-    console.error('Weather error:', error);
+    console.warn('RainViewer radar fetch error:', error);
     return null;
   }
 }
 
 /**
- * Get weather for multiple points along a route
- * @param {Array<{lat: number, lon: number, time: Date}>} points 
+ * Classify driving conditions & severity from rich Open-Meteo weather metrics.
+ * Single source of truth for route segment colors, alerts, and marker filtering.
+ */
+export function classifyDrivingCondition(weather) {
+  if (!weather) {
+    return {
+      severity: 'clear',
+      rank: 0,
+      color: '#22c55e',
+      label: 'Sin datos',
+      alerts: []
+    };
+  }
+
+  const code = weather.weatherCode;
+  const precip = weather.precipitation ?? 0;
+  const snowfall = weather.snowfall ?? 0;
+  const temp = weather.temperature ?? 15;
+  const gusts = weather.windGusts ?? 0;
+  const visibility = weather.visibility;
+
+  const alerts = [];
+
+  const isStorm = [95, 96, 97, 99].includes(code);
+  const isSnowOrFreezing = [56, 57, 66, 67, 71, 73, 75, 77, 85, 86].includes(code) || snowfall > 0;
+  const isIceRisk = temp <= 1.5 && (precip > 0 || code >= 45);
+  const isHeavyRain = precip >= 2.5;
+  const isVeryStrongWind = gusts >= 70;
+  const isStrongWind = gusts >= 50 && gusts < 70;
+  const isFog = code === 45 || code === 48 || (typeof visibility === 'number' && visibility < 1000);
+  const isModerateRain = precip >= 0.5 || [61, 63, 65, 80, 81, 82].includes(code);
+  const isLightRain = precip > 0 || [51, 53, 55].includes(code);
+
+  if (isStorm) alerts.push({ type: 'storm', icon: '⛈️', text: 'Tormenta' });
+  if (isSnowOrFreezing) alerts.push({ type: 'snow', icon: '❄️', text: 'Nieve / lluvia helada' });
+  if (isIceRisk && !isSnowOrFreezing) alerts.push({ type: 'ice', icon: '🧊', text: 'Riesgo de hielo en calzada' });
+  if (isHeavyRain) alerts.push({ type: 'heavy_rain', icon: '🌧️', text: 'Lluvia intensa' });
+  if (isVeryStrongWind) alerts.push({ type: 'wind_danger', icon: '💨', text: `Rachas muy fuertes (${Math.round(gusts)} km/h)` });
+  else if (isStrongWind) alerts.push({ type: 'wind_strong', icon: '💨', text: `Rachas fuertes (${Math.round(gusts)} km/h)` });
+  if (isFog) {
+    const visText = typeof visibility === 'number' && visibility < 1000
+      ? `Niebla (visib. ${Math.round(visibility)} m)`
+      : 'Niebla / baja visibilidad';
+    alerts.push({ type: 'fog', icon: '🌫️', text: visText });
+  }
+
+  if (isStorm || isSnowOrFreezing || isIceRisk || isHeavyRain || isVeryStrongWind) {
+    return {
+      severity: 'danger',
+      rank: 4,
+      color: '#ef4444',
+      label: alerts[0]?.text || 'Condiciones adversas',
+      alerts
+    };
+  }
+
+  if (isModerateRain || isStrongWind) {
+    return {
+      severity: 'rain',
+      rank: 3,
+      color: '#f97316',
+      label: isModerateRain ? 'Lluvia moderada' : `Viento fuerte (${Math.round(gusts)} km/h)`,
+      alerts
+    };
+  }
+
+  if (isFog) {
+    return {
+      severity: 'fog',
+      rank: 2,
+      color: '#a855f7',
+      label: 'Niebla / baja visibilidad',
+      alerts
+    };
+  }
+
+  if (isLightRain) {
+    return {
+      severity: 'light',
+      rank: 1,
+      color: '#fbbf24',
+      label: 'Llovizna / chispea',
+      alerts
+    };
+  }
+
+  return {
+    severity: 'clear',
+    rank: 0,
+    color: '#22c55e',
+    label: 'Seco / sin avisos',
+    alerts
+  };
+}
+
+/**
+ * Interpolate instantaneous and preceding-hour accumulated Open-Meteo hourly variables
+ * at an exact Date timestamp (UTC unixtime — immune to Peninsula/Canarias/DST offsets).
+ */
+function extractWeatherAtTimestamp(hourly, targetDate) {
+  if (!hourly || !Array.isArray(hourly.time) || hourly.time.length === 0) {
+    return null;
+  }
+
+  const times = hourly.time; // Unix timestamps in seconds (UTC)
+  const targetTs = targetDate.getTime() / 1000;
+
+  // Find bracketing indices i0 <= targetTs <= i1
+  let i0 = 0;
+  if (targetTs <= times[0]) {
+    i0 = 0;
+  } else if (targetTs >= times[times.length - 1]) {
+    i0 = times.length - 1;
+  } else {
+    for (let i = 0; i < times.length - 1; i++) {
+      if (times[i] <= targetTs && targetTs <= times[i + 1]) {
+        i0 = i;
+        break;
+      }
+    }
+  }
+  const i1 = Math.min(i0 + 1, times.length - 1);
+  const span = times[i1] - times[i0];
+  const frac = span > 0 ? Math.max(0, Math.min(1, (targetTs - times[i0]) / span)) : 0;
+
+  const lerp = (arr) => {
+    if (!Array.isArray(arr)) return null;
+    const v0 = arr[i0];
+    const v1 = arr[i1];
+    if (v0 == null && v1 == null) return null;
+    if (v0 == null) return v1;
+    if (v1 == null) return v0;
+    return v0 + frac * (v1 - v0);
+  };
+
+  // In Open-Meteo, hourly precipitation/snowfall are sums over the PRECEDING hour (T_{k-1}, T_k].
+  // So if passing between 14:05 and 15:00, the active precipitation bucket is index i1 (15:00).
+  const accumIdx = (frac > 0.05 && i1 > i0) ? i1 : i0;
+  const nearestIdx = frac >= 0.5 ? i1 : i0;
+
+  const temperature = lerp(hourly.temperature_2m);
+  if (temperature == null) return null;
+
+  const apparentTemperature = lerp(hourly.apparent_temperature);
+  const windSpeed = lerp(hourly.wind_speed_10m);
+  const windGusts = lerp(hourly.wind_gusts_10m);
+  const visibility = lerp(hourly.visibility);
+
+  const precipitation = hourly.precipitation?.[accumIdx] ?? hourly.precipitation?.[i0] ?? 0;
+  const snowfall = hourly.snowfall?.[accumIdx] ?? hourly.snowfall?.[i0] ?? 0;
+  const precipitationProbability = hourly.precipitation_probability?.[accumIdx]
+    ?? hourly.precipitation_probability?.[nearestIdx]
+    ?? null;
+  const weatherCode = hourly.weather_code?.[accumIdx] ?? hourly.weather_code?.[nearestIdx] ?? 0;
+  const isDayRaw = hourly.is_day?.[nearestIdx];
+  const isDay = isDayRaw == null ? true : Boolean(isDayRaw);
+
+  const weather = {
+    temperature,
+    apparentTemperature: apparentTemperature ?? temperature,
+    precipitation: Number(precipitation.toFixed(2)),
+    snowfall: Number(snowfall.toFixed(2)),
+    precipitationProbability: precipitationProbability != null ? Math.round(precipitationProbability) : null,
+    weatherCode,
+    windSpeed: windSpeed != null ? Math.round(windSpeed) : null,
+    windGusts: windGusts != null ? Math.round(windGusts) : null,
+    visibility: visibility != null ? Math.round(visibility) : null,
+    isDay
+  };
+
+  return {
+    ...weather,
+    condition: classifyDrivingCondition(weather)
+  };
+}
+
+/**
+ * Fetch a batch of coordinates from Open-Meteo in a single HTTP request
+ */
+async function fetchOpenMeteoBatch(chunkPoints, startDateUtc, endDateUtc, model) {
+  const latitudes = chunkPoints.map(p => p.lat.toFixed(4)).join(',');
+  const longitudes = chunkPoints.map(p => p.lon.toFixed(4)).join(',');
+  const hourlyVars = [
+    'temperature_2m',
+    'apparent_temperature',
+    'precipitation',
+    'precipitation_probability',
+    'weather_code',
+    'wind_speed_10m',
+    'wind_gusts_10m',
+    'visibility',
+    'snowfall',
+    'is_day'
+  ].join(',');
+
+  let url = `${OPEN_METEO_WEATHER_URL}?latitude=${latitudes}&longitude=${longitudes}` +
+    `&hourly=${hourlyVars}&start_date=${startDateUtc}&end_date=${endDateUtc}` +
+    `&timeformat=unixtime&timezone=UTC`;
+
+  if (model && model !== 'best_match') {
+    url += `&models=${encodeURIComponent(model)}`;
+  }
+
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Open-Meteo HTTP ${response.status}`);
+  }
+  const data = await response.json();
+  return Array.isArray(data) ? data : [data];
+}
+
+/**
+ * Get weather for multiple points along a route using Open-Meteo's multi-location batch API
+ * (1 single HTTP request for almost all routes instead of N parallel requests).
+ * Automatically falls back to best_match if a regional model has no coverage for the target dates.
+ * @param {Array<{lat: number, lon: number, time: Date}>} points
+ * @param {string} model - Open-Meteo model ID (default 'best_match')
  * @returns {Promise<Array<{lat: number, lon: number, time: Date, weather: object}>>}
  */
-export async function getWeatherForRoute(points) {
-  const results = await Promise.all(
-    points.map(async (point) => {
-      const weather = await getWeatherAtTime(point.lat, point.lon, point.time);
-      return {
-        ...point,
-        weather
-      };
-    })
-  );
+export async function getWeatherForRoute(points, model = 'best_match') {
+  if (!points || points.length === 0) return [];
+
+  // Compute UTC date range with ±1 day buffer for midnight/timezone safety
+  const timestamps = points.map(p => p.time.getTime());
+  const minDate = new Date(Math.min(...timestamps) - 24 * 3600 * 1000);
+  const maxDate = new Date(Math.max(...timestamps) + 24 * 3600 * 1000);
+  const startDateUtc = minDate.toISOString().slice(0, 10);
+  const endDateUtc = maxDate.toISOString().slice(0, 10);
+
+  const CHUNK_SIZE = 45;
+  const results = [];
+
+  for (let start = 0; start < points.length; start += CHUNK_SIZE) {
+    const chunk = points.slice(start, start + CHUNK_SIZE);
+    try {
+      let locations = await fetchOpenMeteoBatch(chunk, startDateUtc, endDateUtc, model);
+      let chunkWeather = chunk.map((point, idx) =>
+        extractWeatherAtTimestamp(locations[idx]?.hourly, point.time)
+      );
+
+      // If a specific regional model (e.g. icon_eu 5-day horizon) returned no data, retry with best_match
+      if (model && model !== 'best_match' && chunkWeather.every(w => w === null)) {
+        locations = await fetchOpenMeteoBatch(chunk, startDateUtc, endDateUtc, 'best_match');
+        chunkWeather = chunk.map((point, idx) =>
+          extractWeatherAtTimestamp(locations[idx]?.hourly, point.time)
+        );
+      }
+
+      for (let idx = 0; idx < chunk.length; idx++) {
+        results.push({
+          ...chunk[idx],
+          weather: chunkWeather[idx]
+        });
+      }
+    } catch (error) {
+      console.error('Batch weather error:', error);
+      for (const point of chunk) {
+        results.push({ ...point, weather: null });
+      }
+    }
+  }
+
   return results;
 }
 
 /**
- * Sample points along the route at regular time intervals
- * @param {Array<[number, number]>} geometry - Route geometry [lat, lon] pairs
- * @param {number} totalDuration - Total duration in seconds
+ * Sample points along the route using real OSRM step durations (not constant-speed approximation).
+ * @param {object|Array<[number, number]>} routeOrGeometry - Full route object from getRoute() or [lat, lon] array
+ * @param {number} adjustedDuration - Total adjusted duration in seconds
  * @param {Date} startTime - Trip start time
- * @param {number} intervalMinutes - Interval in minutes (default 30)
- * @returns {Array<{lat: number, lon: number, time: Date, geometryIndex: number}>}
+ * @param {number} intervalMinutes - Target sampling interval in minutes (default 15)
+ * @param {number} timeMultiplier - Speed multiplier applied to step durations (default 1.0)
+ * @returns {Array<{lat: number, lon: number, time: Date, elapsedSec: number, distanceKm: number, geometryIndex: number}>}
  */
-export function sampleRoutePoints(geometry, totalDuration, startTime, intervalMinutes = 30) {
-  const points = [];
-  const intervalSeconds = intervalMinutes * 60;
-  const numIntervals = Math.floor(totalDuration / intervalSeconds);
+export function sampleRoutePoints(routeOrGeometry, adjustedDuration, startTime, intervalMinutes = 15, timeMultiplier = 1.0) {
+  const isRouteObj = routeOrGeometry && !Array.isArray(routeOrGeometry);
+  const geometry = isRouteObj ? routeOrGeometry.geometry : routeOrGeometry;
+  if (!geometry || geometry.length < 2) return [];
 
-  // Calculate cumulative distances for interpolation
-  let cumulativeDistances = [0];
-  for (let i = 1; i < geometry.length; i++) {
-    const dist = haversineDistance(
-      geometry[i - 1][0], geometry[i - 1][1],
-      geometry[i][0], geometry[i][1]
-    );
-    cumulativeDistances.push(cumulativeDistances[i - 1] + dist);
+  let cumulativeDistances = isRouteObj && routeOrGeometry.cumulativeDistances?.length === geometry.length
+    ? routeOrGeometry.cumulativeDistances
+    : null;
+
+  if (!cumulativeDistances) {
+    cumulativeDistances = [0];
+    for (let i = 1; i < geometry.length; i++) {
+      const dist = haversineDistance(
+        geometry[i - 1][0], geometry[i - 1][1],
+        geometry[i][0], geometry[i][1]
+      );
+      cumulativeDistances.push(cumulativeDistances[i - 1] + dist);
+    }
   }
-  const totalDistance = cumulativeDistances[cumulativeDistances.length - 1];
+
+  const totalDistanceKm = cumulativeDistances[cumulativeDistances.length - 1];
+
+  // Build scaled cumulative travel times at every geometry vertex
+  let scaledCumDurations;
+  if (isRouteObj && routeOrGeometry.cumulativeDurations?.length === geometry.length) {
+    const rawTotal = routeOrGeometry.cumulativeDurations[routeOrGeometry.cumulativeDurations.length - 1];
+    const scale = rawTotal > 0 ? adjustedDuration / rawTotal : timeMultiplier;
+    scaledCumDurations = routeOrGeometry.cumulativeDurations.map(t => t * scale);
+  } else {
+    const denom = totalDistanceKm > 0 ? totalDistanceKm : 1;
+    scaledCumDurations = cumulativeDistances.map(d => (d / denom) * adjustedDuration);
+  }
+
+  // Adaptive interval: keep short trips detailed (>= 3 points) and ultra-long trips within ~50 points
+  const totalMinutes = adjustedDuration / 60;
+  let effectiveIntervalMin = intervalMinutes;
+  if (totalMinutes < intervalMinutes * 2 && totalMinutes > 10) {
+    effectiveIntervalMin = Math.max(5, Math.floor(totalMinutes / 3));
+  } else if (totalMinutes / intervalMinutes > 50) {
+    effectiveIntervalMin = Math.ceil(totalMinutes / 50);
+  }
+
+  const intervalSeconds = effectiveIntervalMin * 60;
+  const numIntervals = Math.floor(adjustedDuration / intervalSeconds);
+  const points = [];
 
   // Always include start point
   points.push({
     lat: geometry[0][0],
     lon: geometry[0][1],
     time: new Date(startTime),
+    elapsedSec: 0,
+    distanceKm: 0,
     geometryIndex: 0,
     isStart: true
   });
 
-  // Sample at each time interval
+  // Sample at each real-time interval along scaledCumDurations
+  let searchIdx = 1;
   for (let i = 1; i <= numIntervals; i++) {
-    const elapsedTime = i * intervalSeconds;
-    const progress = elapsedTime / totalDuration;
-    const targetDistance = progress * totalDistance;
+    const elapsedSec = i * intervalSeconds;
+    if (elapsedSec >= adjustedDuration) break;
 
-    // Find the segment containing this distance
-    let segmentIndex = cumulativeDistances.findIndex(d => d >= targetDistance);
-    if (segmentIndex <= 0) segmentIndex = 1;
+    while (searchIdx < scaledCumDurations.length - 1 && scaledCumDurations[searchIdx] < elapsedSec) {
+      searchIdx++;
+    }
 
-    // Interpolate within segment
-    const segmentStart = cumulativeDistances[segmentIndex - 1];
-    const segmentEnd = cumulativeDistances[segmentIndex];
-    const segmentProgress = segmentEnd > segmentStart
-      ? (targetDistance - segmentStart) / (segmentEnd - segmentStart)
-      : 0;
+    const t0 = scaledCumDurations[searchIdx - 1];
+    const t1 = scaledCumDurations[searchIdx];
+    const frac = t1 > t0 ? Math.max(0, Math.min(1, (elapsedSec - t0) / (t1 - t0))) : 0;
 
-    const lat = geometry[segmentIndex - 1][0] +
-      segmentProgress * (geometry[segmentIndex][0] - geometry[segmentIndex - 1][0]);
-    const lon = geometry[segmentIndex - 1][1] +
-      segmentProgress * (geometry[segmentIndex][1] - geometry[segmentIndex - 1][1]);
+    const lat = geometry[searchIdx - 1][0] + frac * (geometry[searchIdx][0] - geometry[searchIdx - 1][0]);
+    const lon = geometry[searchIdx - 1][1] + frac * (geometry[searchIdx][1] - geometry[searchIdx - 1][1]);
+    const distanceKm = cumulativeDistances[searchIdx - 1] +
+      frac * (cumulativeDistances[searchIdx] - cumulativeDistances[searchIdx - 1]);
 
     points.push({
       lat,
       lon,
-      time: new Date(startTime.getTime() + elapsedTime * 1000),
-      geometryIndex: segmentIndex
+      time: new Date(startTime.getTime() + elapsedSec * 1000),
+      elapsedSec,
+      distanceKm,
+      geometryIndex: frac >= 0.5 ? searchIdx : searchIdx - 1
     });
   }
 
-  // Always include end point
+  // Always include exact end point
   const lastGeometry = geometry[geometry.length - 1];
-  const endTime = new Date(startTime.getTime() + totalDuration * 1000);
-
-  // Avoid duplicating if last sampled point is very close to end
+  const endTime = new Date(startTime.getTime() + adjustedDuration * 1000);
   const lastPoint = points[points.length - 1];
   const distToEnd = haversineDistance(lastPoint.lat, lastPoint.lon, lastGeometry[0], lastGeometry[1]);
-  if (distToEnd > 2) { // More than 2km from end
+
+  if (distToEnd > 1.5 || points.length === 1) {
     points.push({
       lat: lastGeometry[0],
       lon: lastGeometry[1],
       time: endTime,
+      elapsedSec: adjustedDuration,
+      distanceKm: totalDistanceKm,
       geometryIndex: geometry.length - 1,
       isEnd: true
     });
   } else {
     lastPoint.isEnd = true;
-    // Ensure the last point matches the actual end of the route
-    // so the drawn path covers the entire geometry
     lastPoint.lat = lastGeometry[0];
     lastPoint.lon = lastGeometry[1];
     lastPoint.time = endTime;
+    lastPoint.elapsedSec = adjustedDuration;
+    lastPoint.distanceKm = totalDistanceKm;
     lastPoint.geometryIndex = geometry.length - 1;
   }
 
@@ -414,214 +738,256 @@ export function sampleRoutePoints(geometry, totalDuration, startTime, intervalMi
 }
 
 /**
- * Filter weather points to show only significant ones
- * Shows: start, end, weather changes (rain starts/stops), or every N points
- * @param {Array} weatherPoints - All weather points
- * @param {number} maxPoints - Maximum number of points to show
+ * Filter dense weather points to show only the most informative, non-overlapping markers on the map.
+ * Keeps start, end, driving severity transitions (rain/fog/wind/storm/snow/ice),
+ * temperature jumps >= 3.5°C, and evenly spaced reference checkpoints.
+ * @param {Array} weatherPoints - Dense sampled weather points
+ * @param {number} maxPoints - Target max markers to show (default 9)
  * @returns {Array} Filtered significant weather points
  */
-export function filterSignificantWeatherPoints(weatherPoints, maxPoints = 8) {
-  if (weatherPoints.length <= 3) return weatherPoints;
+export function filterSignificantWeatherPoints(weatherPoints, maxPoints = 9) {
+  if (!weatherPoints || weatherPoints.length <= 4) return weatherPoints || [];
 
-  const significant = [];
+  const totalDistKm = weatherPoints[weatherPoints.length - 1]?.distanceKm ?? 0;
+  // Minimum physical separation between intermediate markers to prevent overlapping cards
+  const minSpacingKm = Math.max(10, totalDistKm / (maxPoints + 2));
 
-  // Helper to check if precipitation is significant
-  const hasPrecipitation = (point) => {
-    return point.weather && point.weather.precipitation > 0;
-  };
-
-  // Helper to check if weather code indicates rain/snow
-  const isRainyCode = (code) => {
-    return code >= 51; // All codes >= 51 indicate precipitation
-  };
+  const candidates = [];
 
   for (let i = 0; i < weatherPoints.length; i++) {
     const point = weatherPoints[i];
     const prevPoint = i > 0 ? weatherPoints[i - 1] : null;
+    const cond = point.weather?.condition;
+    const prevCond = prevPoint?.weather?.condition;
 
-    let isSignificant = false;
+    if (point.isStart) {
+      candidates.push({ ...point, significantReason: 'start', priority: 0 });
+      continue;
+    }
+    if (point.isEnd) {
+      candidates.push({ ...point, significantReason: 'end', priority: 0 });
+      continue;
+    }
+
+    if (!point.weather || !prevPoint?.weather) continue;
+
     let reason = '';
+    let priority = 99;
 
-    // Always include start and end
-    if (point.isStart || point.isEnd) {
-      isSignificant = true;
-      reason = point.isStart ? 'start' : 'end';
-    }
+    const sev = cond?.severity || 'clear';
+    const prevSev = prevCond?.severity || 'clear';
 
-    // Check for precipitation change
-    if (prevPoint && point.weather && prevPoint.weather) {
-      const currentRain = hasPrecipitation(point) || isRainyCode(point.weather.weatherCode);
-      const prevRain = hasPrecipitation(prevPoint) || isRainyCode(prevPoint.weather.weatherCode);
-
-      if (currentRain !== prevRain) {
-        isSignificant = true;
-        reason = currentRain ? 'rain_start' : 'rain_end';
-      }
-
-      // Check for significant temperature change (> 3°C)
-      const tempDiff = Math.abs(point.weather.temperature - prevPoint.weather.temperature);
-      if (tempDiff > 3) {
-        isSignificant = true;
-        reason = 'temp_change';
-      }
-
-      // Check for weather code category change
-      const weatherCategory = (code) => {
-        if (code <= 3) return 'clear';
-        if (code <= 48) return 'fog';
-        if (code <= 67) return 'rain';
-        if (code <= 77) return 'snow';
-        if (code <= 82) return 'showers';
-        return 'storm';
-      };
-
-      if (weatherCategory(point.weather.weatherCode) !== weatherCategory(prevPoint.weather.weatherCode)) {
-        isSignificant = true;
+    if (sev !== prevSev) {
+      if (sev === 'danger') {
+        reason = 'danger_start';
+        priority = 1;
+      } else if (sev === 'rain' && prevSev !== 'danger') {
+        reason = 'rain_start';
+        priority = 2;
+      } else if (sev === 'fog') {
+        reason = 'fog_start';
+        priority = 2;
+      } else if (sev === 'light' && prevSev === 'clear') {
+        reason = 'rain_start';
+        priority = 3;
+      } else if (sev === 'clear' && (prevSev === 'rain' || prevSev === 'danger' || prevSev === 'light')) {
+        reason = 'rain_end';
+        priority = 3;
+      } else if (sev === 'clear' && prevSev === 'fog') {
+        reason = 'fog_end';
+        priority = 4;
+      } else {
         reason = 'weather_change';
+        priority = 4;
       }
     }
 
-    if (isSignificant) {
-      significant.push({ ...point, significantReason: reason });
+    // Check for strong wind onset even within same severity
+    const gusts = point.weather.windGusts ?? 0;
+    const prevGusts = prevPoint.weather.windGusts ?? 0;
+    if (!reason && gusts >= 50 && prevGusts < 50) {
+      reason = 'wind_start';
+      priority = 3;
+    }
+
+    if (reason) {
+      candidates.push({ ...point, significantReason: reason, priority });
     }
   }
 
-  // If we have too few points, add some intermediate ones
-  if (significant.length < 4 && weatherPoints.length > 4) {
-    const interval = Math.floor(weatherPoints.length / 4);
-    for (let i = interval; i < weatherPoints.length - 1; i += interval) {
-      if (!significant.find(p => p.time.getTime() === weatherPoints[i].time.getTime())) {
-        significant.push({ ...weatherPoints[i], significantReason: 'interval' });
+  // Also detect significant temperature jumps (>= 3.5°C) relative to the last kept point
+  let lastTempRef = weatherPoints[0]?.weather?.temperature;
+  for (let i = 1; i < weatherPoints.length - 1; i++) {
+    const p = weatherPoints[i];
+    if (p.weather?.temperature == null || lastTempRef == null) continue;
+    if (Math.abs(p.weather.temperature - lastTempRef) >= 3.5) {
+      if (!candidates.some(c => c.geometryIndex === p.geometryIndex)) {
+        candidates.push({ ...p, significantReason: 'temp_change', priority: 5 });
       }
+      lastTempRef = p.weather.temperature;
     }
-    // Sort by time
-    significant.sort((a, b) => a.time.getTime() - b.time.getTime());
   }
 
-  // If we still have too many, keep only the most important
-  if (significant.length > maxPoints) {
-    // Prioritize: start, end, rain changes, then others
-    const prioritized = significant.sort((a, b) => {
-      const priority = { start: 0, end: 1, rain_start: 2, rain_end: 3, weather_change: 4, temp_change: 5, interval: 6 };
-      return (priority[a.significantReason] || 6) - (priority[b.significantReason] || 6);
+  // Sort by priority (most important first) and greedily pick well-spaced markers
+  candidates.sort((a, b) => a.priority - b.priority || a.elapsedSec - b.elapsedSec);
+
+  const selected = [];
+  for (const cand of candidates) {
+    if (selected.length >= maxPoints && cand.priority > 0) continue;
+
+    if (cand.priority === 0) {
+      selected.push(cand);
+      continue;
+    }
+
+    const tooClose = selected.some(existing => {
+      const d = Math.abs((existing.distanceKm ?? 0) - (cand.distanceKm ?? 0));
+      // Allow slightly tighter spacing for critical danger/rain transitions
+      const threshold = cand.priority <= 2 ? minSpacingKm * 0.55 : minSpacingKm;
+      return d < threshold;
     });
-    return prioritized.slice(0, maxPoints).sort((a, b) => a.time.getTime() - b.time.getTime());
+
+    if (!tooClose) {
+      selected.push(cand);
+    }
   }
 
-  return significant;
+  selected.sort((a, b) => a.elapsedSec - b.elapsedSec);
+
+  // Fill large gaps (> ~60 min or > 28% of route) with clean interval reference checkpoints
+  const targetMinMarkers = Math.min(maxPoints, Math.max(3, Math.min(6, Math.round(weatherPoints.length / 3) + 1)));
+  if (selected.length < targetMinMarkers) {
+    const desiredSlots = targetMinMarkers - 1;
+    const totalElapsed = weatherPoints[weatherPoints.length - 1].elapsedSec || 1;
+    for (let slot = 1; slot < desiredSlots; slot++) {
+      if (selected.length >= maxPoints) break;
+      const targetElapsed = (slot / desiredSlots) * totalElapsed;
+      // Pick closest weatherPoint to targetElapsed
+      let closest = weatherPoints[1];
+      let bestDiff = Infinity;
+      for (let i = 1; i < weatherPoints.length - 1; i++) {
+        const diff = Math.abs(weatherPoints[i].elapsedSec - targetElapsed);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          closest = weatherPoints[i];
+        }
+      }
+      const tooClose = selected.some(existing =>
+        Math.abs((existing.distanceKm ?? 0) - (closest.distanceKm ?? 0)) < minSpacingKm * 0.7
+      );
+      if (!tooClose) {
+        selected.push({ ...closest, significantReason: 'interval', priority: 6 });
+      }
+    }
+    selected.sort((a, b) => a.elapsedSec - b.elapsedSec);
+  }
+
+  return selected;
 }
 
 /**
- * Create route segments with precipitation info for coloring
+ * Create colored route segments from densely sampled weather points.
+ * Uses exact geometryIndex, splits transitions by geographic distance midpoint (not vertex count),
+ * and merges consecutive segments with the same color.
  * @param {Array<[number, number]>} geometry - Full route geometry
- * @param {Array} weatherPoints - Weather points with precipitation data
- * @param {number} totalDuration - Total route duration in seconds
- * @param {Date} startTime - Start time
- * @returns {Array<{positions: Array, precipitation: number, color: string}>}
+ * @param {Array} weatherPoints - Dense weather points with .weather.condition
+ * @param {Array<number>} [cumulativeDistances] - Optional precomputed cumulative km at each geometry vertex
+ * @returns {Array<{positions: Array, color: string, severity: string, weather: object}>}
  */
-export function createRouteSegments(geometry, weatherPoints, totalDuration, startTime) {
+export function createRouteSegments(geometry, weatherPoints, cumulativeDistances = null) {
+  if (!geometry || geometry.length < 2) return [];
   if (!weatherPoints || weatherPoints.length < 2) {
-    return [{ positions: geometry, precipitation: 0, color: '#58a6ff' }];
+    return [{ positions: geometry, color: '#58a6ff', severity: 'clear' }];
   }
 
-  const segments = [];
-
-  // Calculate cumulative distances to map time/progress to geometry
-  let cumulativeDistances = [0];
-  for (let i = 1; i < geometry.length; i++) {
-    const dist = haversineDistance(
-      geometry[i - 1][0], geometry[i - 1][1],
-      geometry[i][0], geometry[i][1]
-    );
-    cumulativeDistances.push(cumulativeDistances[i - 1] + dist);
+  let cumDist = cumulativeDistances;
+  if (!cumDist || cumDist.length !== geometry.length) {
+    cumDist = [0];
+    for (let i = 1; i < geometry.length; i++) {
+      const dist = haversineDistance(
+        geometry[i - 1][0], geometry[i - 1][1],
+        geometry[i][0], geometry[i][1]
+      );
+      cumDist.push(cumDist[i - 1] + dist);
+    }
   }
-  const totalDistance = cumulativeDistances[cumulativeDistances.length - 1];
 
-  // Helper to determine color based on strict weather rules
-  const getColorForWeather = (weather) => {
-    if (!weather) return '#22c55e'; // Default clear/green if weather data is pending or unavailable
+  const rawParts = [];
 
-    // 1. Check for dangerous conditions first (Snow, Freezing Rain, Storms) regardless of precipitation amount
-    const dangerousCodes = [
-      56, 57, // Freezing Drizzle
-      66, 67, // Freezing Rain
-      71, 73, 75, 77, // Snow
-      85, 86, // Snow Showers
-      95, 96, 99 // Thunderstorm
-    ];
-    if (dangerousCodes.includes(weather.weatherCode)) return '#ef4444'; // Red
-
-    // 2. Check precipitation amount
-    const p = weather.precipitation;
-    if (p <= 0) return '#22c55e'; // Green - Clear
-    if (p < 0.5) return '#fbbf24'; // Yellow - Drizzle/Light
-    if (p < 2.0) return '#f97316'; // Orange - Rain
-    return '#ef4444'; // Red - Heavy Rain
-  };
-
-  // Create segment between each consecutive pair of weather points
-  // STRATEGY: Split the segment between two points in half.
-  // First half gets color of Start Point, Second half gets color of End Point.
-  // This visualizes the transition closer to reality than coloring the whole line.
   for (let i = 0; i < weatherPoints.length - 1; i++) {
     const startPoint = weatherPoints[i];
     const endPoint = weatherPoints[i + 1];
 
-    // Calculate progress for start and end
-    const startProgress = (startPoint.time.getTime() - startTime.getTime()) / (totalDuration * 1000);
-    const endProgress = (endPoint.time.getTime() - startTime.getTime()) / (totalDuration * 1000);
+    const startIdx = Math.max(0, Math.min(geometry.length - 1, startPoint.geometryIndex ?? 0));
+    const endIdx = Math.max(startIdx, Math.min(geometry.length - 1, endPoint.geometryIndex ?? geometry.length - 1));
 
-    const startDistance = startProgress * totalDistance;
-    const endDistance = endProgress * totalDistance;
+    if (endIdx <= startIdx) continue;
 
-    // Find geometry indices
-    let startIdx = cumulativeDistances.findIndex(d => d >= startDistance);
-    let endIdx = cumulativeDistances.findIndex(d => d >= endDistance);
+    const cond1 = startPoint.weather?.condition || classifyDrivingCondition(startPoint.weather);
+    const cond2 = endPoint.weather?.condition || classifyDrivingCondition(endPoint.weather);
 
-    if (startIdx <= 0) startIdx = 0;
-    if (endIdx <= 0) endIdx = geometry.length - 1;
-    if (endIdx >= geometry.length) endIdx = geometry.length - 1;
-    if (startIdx > endIdx) startIdx = endIdx; // Safety check
-
-    // Extract potential full segment positions
-    const fullSegmentPositions = geometry.slice(startIdx, endIdx + 1);
-
-    if (fullSegmentPositions.length < 2) continue;
-
-    // Split in half
-    const splitIndex = Math.floor(fullSegmentPositions.length / 2);
-
-    const positionsPart1 = fullSegmentPositions.slice(0, splitIndex + 1);
-    // Overlap slightly to ensure continuity
-    const positionsPart2 = fullSegmentPositions.slice(splitIndex);
-
-    // Weather colors
-    const color1 = getColorForWeather(startPoint.weather);
-    const color2 = getColorForWeather(endPoint.weather);
-
-    if (positionsPart1.length > 1) {
-      segments.push({
-        positions: positionsPart1,
-        color: color1,
+    if (cond1.color === cond2.color) {
+      rawParts.push({
+        positions: geometry.slice(startIdx, endIdx + 1),
+        color: cond1.color,
+        severity: cond1.severity,
         weather: startPoint.weather
       });
-    }
+    } else {
+      // Split at the true geographic distance midpoint (not vertex count)
+      const midDist = (cumDist[startIdx] + cumDist[endIdx]) / 2;
+      let splitIdx = startIdx;
+      while (splitIdx < endIdx && cumDist[splitIdx] < midDist) {
+        splitIdx++;
+      }
+      if (splitIdx <= startIdx) splitIdx = Math.min(endIdx, startIdx + 1);
+      if (splitIdx >= endIdx) splitIdx = Math.max(startIdx, endIdx - 1);
 
-    if (positionsPart2.length > 1) {
-      segments.push({
-        positions: positionsPart2,
-        color: color2,
-        weather: endPoint.weather
-      });
+      const part1 = geometry.slice(startIdx, splitIdx + 1);
+      const part2 = geometry.slice(splitIdx, endIdx + 1);
+
+      if (part1.length >= 2) {
+        rawParts.push({
+          positions: part1,
+          color: cond1.color,
+          severity: cond1.severity,
+          weather: startPoint.weather
+        });
+      }
+      if (part2.length >= 2) {
+        rawParts.push({
+          positions: part2,
+          color: cond2.color,
+          severity: cond2.severity,
+          weather: endPoint.weather
+        });
+      }
     }
   }
 
-  // If no segments created (edge case), return full route
-  if (segments.length === 0) {
-    return [{ positions: geometry, precipitation: 0, color: '#58a6ff' }];
+  if (rawParts.length === 0) {
+    return [{ positions: geometry, color: '#58a6ff', severity: 'clear' }];
   }
 
-  return segments;
+  // Merge consecutive sub-segments that share the exact same color for cleaner polylines
+  const merged = [rawParts[0]];
+  for (let i = 1; i < rawParts.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = rawParts[i];
+    if (prev.color === curr.color) {
+      // Skip duplicate join vertex
+      const firstCurr = curr.positions[0];
+      const lastPrev = prev.positions[prev.positions.length - 1];
+      const toAppend = (lastPrev && firstCurr && lastPrev[0] === firstCurr[0] && lastPrev[1] === firstCurr[1])
+        ? curr.positions.slice(1)
+        : curr.positions;
+      prev.positions = prev.positions.concat(toAppend);
+    } else {
+      merged.push(curr);
+    }
+  }
+
+  return merged;
 }
 
 /**
@@ -639,10 +1005,16 @@ export function haversineDistance(lat1, lon1, lat2, lon2) {
 }
 
 /**
- * Get weather icon based on WMO weather code
+ * Get weather icon based on WMO weather code and day/night status
+ * @param {number} code
+ * @param {boolean} [isDay=true]
  */
-export function getWeatherIcon(code) {
-  // WMO Weather interpretation codes
+export function getWeatherIcon(code, isDay = true) {
+  if (!isDay) {
+    if (code === 0 || code === 1) return '🌙';
+    if (code === 2) return '☁️';
+  }
+
   const icons = {
     0: '☀️', // Clear sky
     1: '🌤️', // Mainly clear

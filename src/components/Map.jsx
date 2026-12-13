@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
-import { getWeatherIcon, getWeatherDescription } from '../services/api';
+import { getWeatherIcon, getWeatherDescription, getRainViewerRadarTileUrl } from '../services/api';
 import './Map.css';
 
 // Fix for default marker icons in React-Leaflet
@@ -20,25 +20,29 @@ const formatTime = (date) => {
     });
 };
 
-// Custom weather marker icon with time displayed
+// Custom weather marker icon with time, day/night awareness, and driving-severity accent
 function createWeatherIcon(weather, time) {
-    const icon = weather ? getWeatherIcon(weather.weatherCode) : '📍';
+    const icon = weather ? getWeatherIcon(weather.weatherCode, weather.isDay !== false) : '📍';
     const temp = weather ? `${Math.round(weather.temperature)}°` : '';
     const timeStr = formatTime(time);
+    const severity = weather?.condition?.severity || 'clear';
+    const hasHighWind = (weather?.windGusts ?? 0) >= 50;
+    const windBadge = hasHighWind ? `<span class="weather-wind-badge" title="Rachas de ${weather.windGusts} km/h">💨</span>` : '';
 
     return L.divIcon({
         className: 'weather-marker',
         html: `
-      <div class="weather-marker-content">
+      <div class="weather-marker-content severity-${severity}">
         <span class="weather-time">${timeStr}</span>
         <div class="weather-main">
           <span class="weather-icon">${icon}</span>
           <span class="weather-temp">${temp}</span>
+          ${windBadge}
         </div>
       </div>
     `,
-        iconSize: [70, 70],
-        iconAnchor: [35, 70],
+        iconSize: [74, 70],
+        iconAnchor: [37, 70],
         popupAnchor: [0, -70],
     });
 }
@@ -600,6 +604,7 @@ export default function Map({
     onInsertViaPoint,
     onMoveStopPosition,
     onRemoveStop,
+    onNotify,
     suppressAutoFitRef,
     isMapClickEnabled,
     setIsMapClickEnabled,
@@ -608,6 +613,27 @@ export default function Map({
 }) {
     const mapRef = useRef(null);
     const lastRouteInteractionRef = useRef(0);
+    const [radarEnabled, setRadarEnabled] = useState(false);
+    const [radarLayer, setRadarLayer] = useState(null);
+    const [isRadarLoading, setIsRadarLoading] = useState(false);
+
+    const handleToggleRadar = useCallback(async () => {
+        if (radarEnabled) {
+            setRadarEnabled(false);
+            return;
+        }
+        setIsRadarLoading(true);
+        const result = await getRainViewerRadarTileUrl();
+        setIsRadarLoading(false);
+        if (result && result.tileUrl) {
+            setRadarLayer(result);
+            setRadarEnabled(true);
+            const radarTime = new Date(result.timestamp * 1000);
+            onNotify?.(`Radar de lluvia en directo activado (${formatTime(radarTime)})`, 'info');
+        } else {
+            onNotify?.('No se pudo cargar la capa de radar de lluvia', 'error');
+        }
+    }, [radarEnabled, onNotify]);
 
     // Center on Spain by default
     const defaultCenter = [40.4168, -3.7038]; // Madrid
@@ -690,6 +716,17 @@ export default function Map({
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
 
+                {/* Optional Live Rain Radar Overlay (RainViewer) */}
+                {radarEnabled && radarLayer?.tileUrl && (
+                    <TileLayer
+                        key={radarLayer.tileUrl}
+                        url={radarLayer.tileUrl}
+                        opacity={0.55}
+                        zIndex={250}
+                        attribution='Radar: <a href="https://www.rainviewer.com/" target="_blank" rel="noreferrer">RainViewer</a>'
+                    />
+                )}
+
                 <MapController
                     routeGeometry={routeGeometry}
                     stops={stops}
@@ -748,47 +785,102 @@ export default function Map({
                     lastRouteInteractionRef={lastRouteInteractionRef}
                 />
 
-                {/* Weather markers with time */}
-                {weatherPoints && weatherPoints.map((point, index) => (
-                    <Marker
-                        key={`weather-${index}`}
-                        position={[point.lat, point.lon]}
-                        icon={createWeatherIcon(point.weather, point.time)}
-                    >
-                        <Popup className="custom-popup">
-                            <div className="popup-content weather-popup">
-                                <div className="popup-time">
-                                    <span className="popup-date">{formatDate(point.time)}</span>
-                                    <span className="popup-hour">{formatTime(point.time)}</span>
-                                </div>
-                                {point.weather ? (
-                                    <>
-                                        <div className="popup-weather-main">
-                                            <span className="popup-icon">{getWeatherIcon(point.weather.weatherCode)}</span>
-                                            <span className="popup-temp">{Math.round(point.weather.temperature)}°C</span>
-                                        </div>
-                                        <p className="popup-description">
-                                            {getWeatherDescription(point.weather.weatherCode)}
-                                        </p>
-                                        <p className="popup-precipitation">
-                                            💧 Precipitación: {point.weather.precipitation} mm
-                                        </p>
-                                        {point.significantReason && (
-                                            <p className="popup-reason">
-                                                {point.significantReason === 'rain_start' && '⚠️ Comienza la lluvia'}
-                                                {point.significantReason === 'rain_end' && '✓ Termina la lluvia'}
-                                                {point.significantReason === 'temp_change' && '🌡️ Cambio de temperatura'}
-                                                {point.significantReason === 'weather_change' && '🔄 Cambio de tiempo'}
+                {/* Weather markers with time & rich driving metrics */}
+                {weatherPoints && weatherPoints.map((point, index) => {
+                    const w = point.weather;
+                    const alerts = w?.condition?.alerts || [];
+                    const showVisibility = typeof w?.visibility === 'number' && w.visibility < 5000;
+                    const visLabel = showVisibility
+                        ? (w.visibility >= 1000 ? `${(w.visibility / 1000).toFixed(1)} km` : `${w.visibility} m`)
+                        : null;
+
+                    return (
+                        <Marker
+                            key={`weather-${index}-${point.geometryIndex ?? index}`}
+                            position={[point.lat, point.lon]}
+                            icon={createWeatherIcon(w, point.time)}
+                        >
+                            <Popup className="custom-popup">
+                                <div className="popup-content weather-popup">
+                                    <div className="popup-time">
+                                        <span className="popup-date">{formatDate(point.time)}</span>
+                                        <span className="popup-hour">{formatTime(point.time)}</span>
+                                    </div>
+                                    {w ? (
+                                        <>
+                                            <div className="popup-weather-main">
+                                                <span className="popup-icon">{getWeatherIcon(w.weatherCode, w.isDay !== false)}</span>
+                                                <div className="popup-temp-block">
+                                                    <span className="popup-temp">{Math.round(w.temperature)}°C</span>
+                                                    {w.apparentTemperature != null && Math.abs(w.apparentTemperature - w.temperature) >= 1.5 && (
+                                                        <span className="popup-feels-like">
+                                                            Sensación {Math.round(w.apparentTemperature)}°C
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                            <p className="popup-description">
+                                                {getWeatherDescription(w.weatherCode)}
                                             </p>
-                                        )}
-                                    </>
-                                ) : (
-                                    <p className="popup-no-data">Sin datos meteorológicos</p>
-                                )}
-                            </div>
-                        </Popup>
-                    </Marker>
-                ))}
+
+                                            <div className="popup-metrics">
+                                                <div className="popup-metric-row">
+                                                    <span>💧 Precipitación</span>
+                                                    <strong>
+                                                        {w.precipitation} mm/h
+                                                        {w.precipitationProbability != null ? ` (${w.precipitationProbability}%)` : ''}
+                                                    </strong>
+                                                </div>
+                                                {w.windSpeed != null && (
+                                                    <div className={`popup-metric-row ${(w.windGusts ?? 0) >= 50 ? 'metric-warn' : ''}`}>
+                                                        <span>💨 Viento</span>
+                                                        <strong>
+                                                            {w.windSpeed} km/h
+                                                            {w.windGusts != null && w.windGusts > w.windSpeed + 5
+                                                                ? ` (rachas ${w.windGusts})`
+                                                                : ''}
+                                                        </strong>
+                                                    </div>
+                                                )}
+                                                {visLabel && (
+                                                    <div className={`popup-metric-row ${w.visibility < 1000 ? 'metric-warn' : ''}`}>
+                                                        <span>👁️ Visibilidad</span>
+                                                        <strong>{visLabel}</strong>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {alerts.length > 0 && (
+                                                <div className="popup-alerts">
+                                                    {alerts.map((al, alIdx) => (
+                                                        <span key={alIdx} className={`popup-alert-pill severity-${w.condition.severity}`}>
+                                                            {al.icon} {al.text}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            )}
+
+                                            {point.significantReason && !['start', 'end', 'interval'].includes(point.significantReason) && (
+                                                <p className="popup-reason">
+                                                    {point.significantReason === 'danger_start' && '🚨 Tramo con condiciones adversas'}
+                                                    {point.significantReason === 'rain_start' && '⚠️ Comienza la lluvia'}
+                                                    {point.significantReason === 'rain_end' && '✓ Termina la lluvia'}
+                                                    {point.significantReason === 'fog_start' && '🌫️ Entrada en zona de niebla'}
+                                                    {point.significantReason === 'fog_end' && '✓ Mejora la visibilidad'}
+                                                    {point.significantReason === 'wind_start' && '💨 Comienzan rachas fuertes'}
+                                                    {point.significantReason === 'temp_change' && '🌡️ Cambio notable de temperatura'}
+                                                    {point.significantReason === 'weather_change' && '🔄 Cambio de tiempo'}
+                                                </p>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <p className="popup-no-data">Sin datos meteorológicos</p>
+                                    )}
+                                </div>
+                            </Popup>
+                        </Marker>
+                    );
+                })}
             </MapContainer>
 
             {/* Recalculating indicator on the map */}
@@ -809,6 +901,16 @@ export default function Map({
                     >
                         <span className="material-symbols-outlined">
                             {isMapClickEnabled ? 'touch_app' : 'do_not_touch'}
+                        </span>
+                    </button>
+                    <button
+                        className={`map-control-btn ${radarEnabled ? 'primary' : ''}`}
+                        onClick={handleToggleRadar}
+                        disabled={isRadarLoading}
+                        title={radarEnabled ? "Ocultar radar de lluvia en directo" : "Mostrar radar de lluvia en directo (RainViewer)"}
+                    >
+                        <span className="material-symbols-outlined">
+                            {radarEnabled ? 'radar' : 'water_drop'}
                         </span>
                     </button>
                 </div>
@@ -836,23 +938,27 @@ export default function Map({
             {/* Legend - Show on PC always, show on Mobile ONLY if sidebar is closed */}
             {(!isMobile || !showSidebar) && !isMapClickEnabled && (
                 <div className="map-legend">
-                    <h4 className="legend-title">Precipitación (mm)</h4>
+                    <h4 className="legend-title">Condiciones en Ruta</h4>
                     <div className="legend-items">
                         <div className="legend-item">
                             <div className="legend-color" style={{ background: '#22c55e' }}></div>
-                            <span className="legend-label">0 (Seco)</span>
+                            <span className="legend-label">Seco / Sin avisos</span>
                         </div>
                         <div className="legend-item">
                             <div className="legend-color" style={{ background: '#fbbf24' }}></div>
-                            <span className="legend-label">&lt; 0.5 (Chispea)</span>
+                            <span className="legend-label">Chispea (&lt; 0.5 mm)</span>
                         </div>
                         <div className="legend-item">
                             <div className="legend-color" style={{ background: '#f97316' }}></div>
-                            <span className="legend-label">0.5 - 2 (Lluvia)</span>
+                            <span className="legend-label">Lluvia / Viento fuerte</span>
+                        </div>
+                        <div className="legend-item">
+                            <div className="legend-color" style={{ background: '#a855f7' }}></div>
+                            <span className="legend-label">Niebla / Baja visib.</span>
                         </div>
                         <div className="legend-item">
                             <div className="legend-color" style={{ background: '#ef4444' }}></div>
-                            <span className="legend-label">&gt; 2 (Intensa)</span>
+                            <span className="legend-label">Intensa / Tormenta / Hielo</span>
                         </div>
                     </div>
                 </div>
