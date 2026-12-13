@@ -714,6 +714,79 @@
     }
 }
 
+/* RainViewer Radar Layer Boost & Timeline Bar */
+.radar-tile-layer {
+    filter: saturate(1.45) contrast(1.2);
+}
+
+.radar-control-bar {
+    position: absolute;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background-color: rgba(15, 23, 42, 0.92);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    border-radius: 999px;
+    padding: 6px 14px 6px 8px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+    color: #e2e8f0;
+}
+
+.radar-play-btn {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: none;
+    background: var(--color-primary);
+    color: white;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background-color 0.15s ease;
+}
+
+.radar-play-btn:hover {
+    background: var(--color-primary-hover);
+}
+
+.radar-play-btn .material-symbols-outlined {
+    font-size: 18px;
+}
+
+.radar-timeline-info {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.15;
+    min-width: 68px;
+}
+
+.radar-label {
+    font-size: 0.62rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #94a3b8;
+    font-weight: 700;
+}
+
+.radar-time {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #38bdf8;
+}
+
+.radar-slider {
+    width: 110px;
+    accent-color: #38bdf8;
+    cursor: pointer;
+}
+
 @media (max-width: 768px) {
     .map-controls-ui {
         /* Move controls down to avoid overlapping with the info card which is now 16px from right */

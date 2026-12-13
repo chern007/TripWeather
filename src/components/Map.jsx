@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
-import { getWeatherIcon, getWeatherDescription, getRainViewerRadarTileUrl } from '../services/api';
+import { getWeatherIcon, getWeatherDescription, getRainViewerRadarFrames } from '../services/api';
 import './Map.css';
 
 // Fix for default marker icons in React-Leaflet
@@ -614,26 +614,44 @@ export default function Map({
     const mapRef = useRef(null);
     const lastRouteInteractionRef = useRef(0);
     const [radarEnabled, setRadarEnabled] = useState(false);
-    const [radarLayer, setRadarLayer] = useState(null);
+    const [radarFrames, setRadarFrames] = useState([]);
+    const [radarFrameIdx, setRadarFrameIdx] = useState(0);
+    const [isRadarPlaying, setIsRadarPlaying] = useState(false);
     const [isRadarLoading, setIsRadarLoading] = useState(false);
 
     const handleToggleRadar = useCallback(async () => {
         if (radarEnabled) {
             setRadarEnabled(false);
+            setIsRadarPlaying(false);
             return;
         }
         setIsRadarLoading(true);
-        const result = await getRainViewerRadarTileUrl();
+        const frames = await getRainViewerRadarFrames();
         setIsRadarLoading(false);
-        if (result && result.tileUrl) {
-            setRadarLayer(result);
+        if (frames && frames.length > 0) {
+            const latestIdx = frames.length - 1;
+            setRadarFrames(frames);
+            setRadarFrameIdx(latestIdx);
             setRadarEnabled(true);
-            const radarTime = new Date(result.timestamp * 1000);
-            onNotify?.(`Radar de lluvia en directo activado (${formatTime(radarTime)})`, 'info');
+            const radarTime = new Date(frames[latestIdx].timestamp * 1000);
+            onNotify?.(`Radar de lluvia activado (${formatTime(radarTime)})`, 'info');
         } else {
             onNotify?.('No se pudo cargar la capa de radar de lluvia', 'error');
         }
     }, [radarEnabled, onNotify]);
+
+    // Animate radar frames across the last 2 hours when Play is active
+    useEffect(() => {
+        if (!radarEnabled || !isRadarPlaying || radarFrames.length < 2) return;
+        const id = setInterval(() => {
+            setRadarFrameIdx(prev => (prev + 1) % radarFrames.length);
+        }, 700);
+        return () => clearInterval(id);
+    }, [radarEnabled, isRadarPlaying, radarFrames.length]);
+
+    const activeRadarFrame = radarEnabled && radarFrames.length > 0
+        ? radarFrames[Math.min(radarFrameIdx, radarFrames.length - 1)]
+        : null;
 
     // Center on Spain by default
     const defaultCenter = [40.4168, -3.7038]; // Madrid
@@ -716,13 +734,17 @@ export default function Map({
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
 
-                {/* Optional Live Rain Radar Overlay (RainViewer) */}
-                {radarEnabled && radarLayer?.tileUrl && (
+                {/* Optional Live Rain Radar Overlay (RainViewer — maxNativeZoom=7 upscaled cleanly with 512px tiles) */}
+                {activeRadarFrame?.tileUrl && (
                     <TileLayer
-                        key={radarLayer.tileUrl}
-                        url={radarLayer.tileUrl}
-                        opacity={0.55}
+                        key={activeRadarFrame.tileUrl}
+                        url={activeRadarFrame.tileUrl}
+                        tileSize={256}
+                        maxNativeZoom={7}
+                        maxZoom={19}
+                        opacity={0.78}
                         zIndex={250}
+                        className="radar-tile-layer"
                         attribution='Radar: <a href="https://www.rainviewer.com/" target="_blank" rel="noreferrer">RainViewer</a>'
                     />
                 )}
@@ -935,8 +957,8 @@ export default function Map({
                 </div>
             )}
 
-            {/* Legend - Show on PC always, show on Mobile ONLY if sidebar is closed */}
-            {(!isMobile || !showSidebar) && !isMapClickEnabled && (
+            {/* Legend - Show on PC always, show on Mobile ONLY if sidebar is closed and radar bar is hidden */}
+            {(!isMobile || (!showSidebar && !activeRadarFrame)) && !isMapClickEnabled && (
                 <div className="map-legend">
                     <h4 className="legend-title">Condiciones en Ruta</h4>
                     <div className="legend-items">
@@ -961,6 +983,42 @@ export default function Map({
                             <span className="legend-label">Intensa / Tormenta / Hielo</span>
                         </div>
                     </div>
+                </div>
+            )}
+
+            {/* Live Rain Radar timeline bar when radar overlay is active */}
+            {(!isMobile || !showSidebar) && activeRadarFrame && !isMapClickEnabled && (
+                <div className="radar-control-bar">
+                    <button
+                        type="button"
+                        className="radar-play-btn"
+                        onClick={() => setIsRadarPlaying(prev => !prev)}
+                        title={isRadarPlaying ? 'Pausar animación del radar' : 'Reproducir últimas 2 horas'}
+                    >
+                        <span className="material-symbols-outlined">
+                            {isRadarPlaying ? 'pause' : 'play_arrow'}
+                        </span>
+                    </button>
+                    <div className="radar-timeline-info">
+                        <span className="radar-label">Radar lluvia</span>
+                        <span className="radar-time">
+                            {formatTime(new Date(activeRadarFrame.timestamp * 1000))}
+                        </span>
+                    </div>
+                    {radarFrames.length > 1 && (
+                        <input
+                            type="range"
+                            min={0}
+                            max={radarFrames.length - 1}
+                            value={radarFrameIdx}
+                            onChange={(e) => {
+                                setIsRadarPlaying(false);
+                                setRadarFrameIdx(Number(e.target.value));
+                            }}
+                            className="radar-slider"
+                            aria-label="Hora del radar de lluvia"
+                        />
+                    )}
                 </div>
             )}
 

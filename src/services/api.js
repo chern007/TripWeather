@@ -324,10 +324,11 @@ export async function getRoute(waypoints) {
 }
 
 /**
- * Fetch latest live rain radar tile template from RainViewer (free, CORS-open)
- * @returns {Promise<{tileUrl: string, timestamp: number} | null>}
+ * Fetch available live rain radar frames (past ~2 hours) from RainViewer (free, CORS-open).
+ * Uses 512px tiles with Universal Blue (color=2) and maxNativeZoom=7 (free tier cap).
+ * @returns {Promise<Array<{tileUrl: string, timestamp: number}> | null>}
  */
-export async function getRainViewerRadarTileUrl() {
+export async function getRainViewerRadarFrames() {
   try {
     const response = await fetch(RAINVIEWER_API_URL);
     if (!response.ok) return null;
@@ -336,11 +337,10 @@ export async function getRainViewerRadarTileUrl() {
     if (!data?.host || !Array.isArray(pastFrames) || pastFrames.length === 0) {
       return null;
     }
-    const latest = pastFrames[pastFrames.length - 1];
-    return {
-      tileUrl: `${data.host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`,
-      timestamp: latest.time
-    };
+    return pastFrames.map(frame => ({
+      tileUrl: `${data.host}${frame.path}/512/{z}/{x}/{y}/2/1_1.png`,
+      timestamp: frame.time
+    }));
   } catch (error) {
     console.warn('RainViewer radar fetch error:', error);
     return null;
