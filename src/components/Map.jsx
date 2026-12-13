@@ -44,11 +44,12 @@ function createWeatherIcon(weather, time) {
 }
 
 // Cached stop marker icons so React-Leaflet never calls marker.setIcon() mid-drag
-const stopIconCache = new Map();
+// Use a null-prototype object instead of `new Map()` because the component is named `Map`
+const stopIconCache = Object.create(null);
 function getStopIcon(number, isStart, isEnd) {
     const cacheKey = `${number}-${isStart ? 1 : 0}-${isEnd ? 1 : 0}`;
-    if (stopIconCache.has(cacheKey)) {
-        return stopIconCache.get(cacheKey);
+    if (stopIconCache[cacheKey]) {
+        return stopIconCache[cacheKey];
     }
 
     let bgColor = 'linear-gradient(135deg, #58a6ff 0%, #8b5cf6 100%)';
@@ -67,7 +68,7 @@ function getStopIcon(number, isStart, isEnd) {
         popupAnchor: [0, -20],
     });
 
-    stopIconCache.set(cacheKey, icon);
+    stopIconCache[cacheKey] = icon;
     return icon;
 }
 
